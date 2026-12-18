@@ -2,11 +2,13 @@ import { useEffect, useRef, useState } from "react";
 
 interface Props {
   profileName: string;
+  /** O pedido do gateway, quando ele pede o OTP no meio do login. */
+  prompt?: string;
   onSubmit: (otp: string) => void;
   onCancel: () => void;
 }
 
-export function OtpDialog({ profileName, onSubmit, onCancel }: Props) {
+export function OtpDialog({ profileName, prompt, onSubmit, onCancel }: Props) {
   const [otp, setOtp] = useState("");
   const [error, setError] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -33,7 +35,7 @@ export function OtpDialog({ profileName, onSubmit, onCancel }: Props) {
       >
         <h2 className="text-sm font-semibold text-white/90 mb-1">One-time password (OTP)</h2>
         <p className="text-xs text-white/40 mb-4">
-          Enter the current OTP for {profileName || "this profile"}.
+          {prompt || `Enter the current OTP for ${profileName || "this profile"}.`}
         </p>
 
         {error && (

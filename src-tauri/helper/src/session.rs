@@ -34,6 +34,8 @@ const NETWORK_SETTLE: Duration = Duration::from_secs(1);
 const EXPIRY_WARNING: Duration = Duration::from_secs(15 * 60);
 /// Intervalo em que a expiração confere o relógio de parede.
 const CLOCK_CHECK: Duration = Duration::from_secs(10);
+/// Teto do OTP pedido no meio do login; folga sobre os códigos que se conhecem.
+const MAX_OTP: usize = 256;
 
 /// Relógio de parede da sessão; o teste o adianta para simular o sleep do Mac.
 type Clock = Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>;
@@ -89,6 +91,12 @@ pub enum State {
     /// Push do FortiToken enviado; o usuário aprova no celular.
     WaitingPush {
         profile_id: String,
+    },
+    /// O gateway pediu um OTP no meio do login (Check Point por senha); um cliente o manda com o
+    /// comando `otp`. `prompt` é o texto do gateway.
+    WaitingOtp {
+        profile_id: String,
+        prompt: String,
     },
     Connected {
         profile_id: String,
@@ -157,6 +165,8 @@ struct Inner {
     /// `disconnect` ou `cancel` já pedido nesta sessão; marcado sob o lock junto com o aviso,
     /// para o `drive` não anunciar `connected` depois de um cancelamento que chegou antes.
     stopping: bool,
+    /// Por onde o OTP do `waiting-otp` chega ao Engine; só existe durante essa espera.
+    otp: Option<tokio::sync::oneshot::Sender<String>>,
 }
 
 /// Dono do estado da VPN e da fonte de eventos do protocolo. Cada `connect` roda
@@ -193,7 +203,7 @@ impl Session {
         Self {
             os,
             trust: Arc::new(trust),
-            inner: Mutex::new(Inner { state: State::Disconnected { reason: None, cert_digest: None, cause: None }, cancel: None, stopping: false }),
+            inner: Mutex::new(Inner { state: State::Disconnected { reason: None, cert_digest: None, cause: None }, cancel: None, stopping: false, otp: None }),
             applied: Mutex::default(),
             events: broadcast::channel(256).0,
             network: Notify::new(),
@@ -320,6 +330,7 @@ impl Session {
             }
             let mut inner = session.inner.lock().unwrap();
             inner.cancel = None;
+            inner.otp = None;
             // Só a recusa de certificado deste connect põe o digest no estado.
             let cert_digest = reason.as_ref().and_then(|_| tls.refused_digest());
             Self::set_state(&mut inner, &session.events, State::Disconnected { reason, cert_digest, cause });
@@ -367,11 +378,29 @@ impl Session {
         }
     }
 
-    /// Cancela um login pendente (SAML, push ou ainda conectando). Conectada ou sem sessão, nada muda.
+    /// Entrega ao Engine o OTP do `waiting-otp`; a sessão volta a `connecting` enquanto o gateway o confere.
+    pub fn answer_otp(&self, otp: &str) -> Result<(), String> {
+        let otp = otp.trim();
+        // Vai ofuscado ao gateway, que só preserva ASCII: nada de controle nem fora do ASCII.
+        if otp.is_empty() || otp.len() > MAX_OTP || !otp.bytes().all(|b| b.is_ascii_graphic() || b == b' ') {
+            return Err("Invalid OTP".into());
+        }
+        let mut inner = self.inner.lock().unwrap();
+        let (Some(answer), State::WaitingOtp { profile_id, .. }) = (inner.otp.take(), inner.state.clone()) else {
+            return Err("No login is waiting for an OTP".into());
+        };
+        if answer.send(otp.to_string()).is_err() {
+            return Err("No login is waiting for an OTP".into());
+        }
+        Self::set_state(&mut inner, &self.events, State::Connecting { profile_id });
+        Ok(())
+    }
+
+    /// Cancela um login pendente (SAML, push, OTP ou ainda conectando). Conectada ou sem sessão, nada muda.
     pub fn cancel(&self) {
         let stopped = {
             let mut inner = self.inner.lock().unwrap();
-            matches!(inner.state, State::Connecting { .. } | State::WaitingSaml { .. } | State::WaitingPush { .. })
+            matches!(inner.state, State::Connecting { .. } | State::WaitingSaml { .. } | State::WaitingPush { .. } | State::WaitingOtp { .. })
                 && Self::stop(&mut inner)
         };
         if !stopped {
@@ -411,6 +440,13 @@ impl Session {
                 Waiting::Push => {
                     self.log("waiting for push approval");
                     State::WaitingPush { profile_id: profile.id.clone() }
+                }
+                Waiting::Otp { prompt, answer } => {
+                    self.log("waiting for the OTP the gateway asked for");
+                    let mut inner = self.inner.lock().unwrap();
+                    inner.otp = Some(answer);
+                    Self::set_state(&mut inner, &self.events, State::WaitingOtp { profile_id: profile.id.clone(), prompt });
+                    return;
                 }
             };
             Self::set_state(&mut self.inner.lock().unwrap(), &self.events, state);

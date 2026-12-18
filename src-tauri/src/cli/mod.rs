@@ -9,6 +9,7 @@ mod args;
 mod connect;
 mod disconnect;
 mod helper;
+mod otp;
 mod output;
 mod profile;
 mod settings;
@@ -41,6 +42,7 @@ pub fn main() -> ExitCode {
         Cmd::Status => status::run(&out),
         Cmd::Connect { profile, otp, timeout, no_browser } => connect::run(&out, &profile, otp.as_deref(), timeout, no_browser),
         Cmd::Disconnect => disconnect::run(&out),
+        Cmd::Otp { otp } => otp::run(&out, &otp),
         Cmd::Watch => watch::run(),
         Cmd::Profile(cmd) => profile::run(&out, cmd),
         Cmd::Settings(cmd) => settings::run(&out, cmd),

@@ -432,6 +432,75 @@ fn connect_otp_on_a_checkpoint_profile_is_refused_before_talking_to_the_helper()
     assert!(helper.requests().is_empty(), "{:?}", helper.requests());
 }
 
+/// Um Profile Check Point por senha, como a CLI o grava.
+fn checkpoint_password_profile(id: &str, name: &str) -> Value {
+    let mut p = profile(id, name);
+    p["engine"] = json!("checkpoint");
+    p["realm"] = json!("vpn");
+    p
+}
+
+const OTP_PROMPT: &str = "Please enter the verification code sent to your email";
+
+#[test]
+fn connect_a_checkpoint_password_profile_sends_the_password_and_shows_the_otp_prompt() {
+    let home = home_with_corp(&[checkpoint_password_profile("p5", "Pmdf")]);
+    home.password("p5", "s3cret");
+    let helper = FakeHelper::idle(
+        &home.socket(),
+        vec![state(json!({"state": "waiting-otp", "profile_id": "p5", "prompt": OTP_PROMPT})), state(json!({"state": "connecting", "profile_id": "p5"})), connected_event()],
+    );
+
+    let out = home.run(&["connect", "Pmdf", "--json"]);
+
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let stderr = text(&out.stderr);
+    assert!(stderr.contains(OTP_PROMPT) && stderr.contains("vpnconnect otp <code>"), "{stderr}");
+    let connect = connect_request(&helper);
+    assert_eq!(
+        (connect["profile"]["engine"].clone(), connect["profile"]["auth"].clone(), connect["profile"]["username"].clone(), connect["password"].clone()),
+        (json!("checkpoint"), json!("password"), json!("alice"), json!("s3cret"))
+    );
+    assert_eq!(connect["profile"]["realm"], "vpn");
+    assert_eq!(connect["otp"], Value::Null);
+}
+
+#[test]
+fn otp_sends_the_code_to_the_helper_and_prints_the_state() {
+    let home = Home::new();
+    let helper = FakeHelper::start(&home.socket(), json!({"state": "waiting-otp", "profile_id": "p5", "prompt": OTP_PROMPT}), |req| match req["cmd"].as_str() {
+        Some("status") => vec![response(json!({"state": "connecting", "profile_id": "p5"}))],
+        _ => vec![response(json!({}))],
+    });
+
+    let out = home.run(&["otp", "482913", "--json"]);
+
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert_eq!(json_out(&out)["state"], "connecting");
+    let otp = helper.requests().into_iter().find(|r| r["cmd"] == "otp").expect("no otp request");
+    assert_eq!(otp, json!({"v": 2, "cmd": "otp", "otp": "482913"}));
+}
+
+#[test]
+fn otp_without_a_login_waiting_for_one_fails_with_no_otp_pending() {
+    let home = Home::new();
+    let _helper = FakeHelper::start(&home.socket(), json!({"state": "disconnected"}), |req| match req["cmd"].as_str() {
+        Some("otp") => vec![refusal("No login is waiting for an OTP")],
+        _ => vec![response(json!({}))],
+    });
+    assert_refused(&home.run(&["otp", "482913", "--json"]), 1, "NO_OTP_PENDING");
+}
+
+#[test]
+fn otp_refused_as_invalid_by_the_helper_is_invalid_argument() {
+    let home = Home::new();
+    let _helper = FakeHelper::start(&home.socket(), json!({"state": "waiting-otp", "profile_id": "p5", "prompt": OTP_PROMPT}), |req| match req["cmd"].as_str() {
+        Some("otp") => vec![refusal("Invalid OTP")],
+        _ => vec![response(json!({}))],
+    });
+    assert_refused(&home.run(&["otp", "12\u{7}", "--json"]), 255, "INVALID_ARGUMENT");
+}
+
 #[test]
 fn connect_with_an_untrusted_certificate_fails_with_the_digest() {
     let home = home_with_corp(&[]);
@@ -1083,26 +1152,46 @@ fn profile_add_defaults_to_the_fortinet_engine() {
 }
 
 #[test]
-fn profile_add_checkpoint_refuses_username_otp_and_password_auth() {
+fn profile_add_checkpoint_refuses_otp_required() {
     let home = Home::new();
-    for flags in [&["--username", "alice"][..], &["--otp-required"], &["--auth", "password"]] {
-        let mut args = vec!["profile", "add", "--engine", "checkpoint", "--name", "Cp", "--host", "h", "--json"];
-        args.extend_from_slice(flags);
-        assert_refused(&home.run(&args), 255, "INVALID_ARGUMENT");
-    }
+    let out = home.run(&["profile", "add", "--engine", "checkpoint", "--name", "Cp", "--host", "h", "--auth", "password", "--username", "alice", "--otp-required", "--json"]);
+    assert_refused(&out, 255, "INVALID_ARGUMENT");
+    assert!(json_err(&out)["error"]["message"].as_str().unwrap().contains("vpnconnect otp"), "{}", text(&out.stderr));
     assert_eq!(home.stored_profiles(), json!([]));
 }
 
 #[test]
-fn profile_edit_a_checkpoint_profile_refuses_username_otp_and_password_auth() {
+fn profile_add_checkpoint_with_password_keeps_the_user_name_and_takes_a_password() {
+    let home = Home::new();
+    let out = home.run(&["profile", "add", "--engine", "checkpoint", "--name", "Pmdf", "--host", "h", "--auth", "password", "--username", "alice", "--realm", "vpn", "--json"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let shown = json_out(&out);
+    assert_eq!((shown["engine"].clone(), shown["auth"].clone(), shown["username"].clone()), (json!("checkpoint"), json!("password"), json!("alice")));
+    let id = shown["id"].as_str().unwrap().to_string();
+    let out = home.run_with_stdin(&["profile", "set-password", "Pmdf", "--password-stdin", "--json"], "s3cret\n");
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert_eq!(json_out(&out)["has_password"], true);
+    assert_eq!(home.stored_password(&id).as_deref(), Some("s3cret"));
+}
+
+#[test]
+fn profile_edit_a_checkpoint_profile_refuses_otp_required() {
     let home = home_with_corp(&[checkpoint_profile("p4", "Cp")]);
     let before = home.stored_profiles();
-    for flags in [&["--username", "alice"][..], &["--otp-required"], &["--auth", "password"]] {
-        let mut args = vec!["profile", "edit", "Cp", "--json"];
-        args.extend_from_slice(flags);
-        assert_refused(&home.run(&args), 255, "INVALID_ARGUMENT");
-    }
+    assert_refused(&home.run(&["profile", "edit", "Cp", "--otp-required", "--json"]), 255, "INVALID_ARGUMENT");
     assert_eq!(home.stored_profiles(), before);
+}
+
+#[test]
+fn profile_edit_switches_a_checkpoint_profile_between_saml_and_password() {
+    let home = home_with_corp(&[checkpoint_profile("p4", "Cp")]);
+    let out = home.run(&["profile", "edit", "Cp", "--auth", "password", "--username", "alice", "--json"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert_eq!((home.stored_profiles()[1]["auth_type"].clone(), home.stored_profiles()[1]["username"].clone()), (json!("Password"), json!("alice")));
+    // De volta ao SAML, o usuário sai.
+    let out = home.run(&["profile", "edit", "Cp", "--auth", "saml", "--json"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert_eq!((home.stored_profiles()[1]["auth_type"].clone(), home.stored_profiles()[1]["username"].clone()), (json!("Saml"), Value::Null));
 }
 
 #[test]
@@ -1122,7 +1211,7 @@ fn profile_edit_does_not_accept_engine() {
 }
 
 #[test]
-fn set_password_on_a_checkpoint_profile_is_refused() {
+fn set_password_on_a_checkpoint_saml_profile_is_refused() {
     let home = home_with_corp(&[checkpoint_profile("p4", "Cp")]);
     let out = home.run_with_stdin(&["profile", "set-password", "Cp", "--password-stdin", "--json"], "pw\n");
     assert_refused(&out, 255, "INVALID_ARGUMENT");

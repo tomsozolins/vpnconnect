@@ -58,6 +58,12 @@ pub fn connect(
     mgr.connect(&profile_id, &app_handle, settings.dns_fallback, otp.as_deref())
 }
 
+/// O OTP que o gateway pediu no meio do login; o estado segue pelos eventos do Helper.
+#[tauri::command]
+pub fn send_otp(otp: String) -> Result<(), String> {
+    crate::helper_client::send_otp(&crate::helper_client::socket_path(), &otp).map_err(String::from)
+}
+
 #[tauri::command]
 pub fn disconnect(
     manager: State<'_, Mutex<VpnManager>>,

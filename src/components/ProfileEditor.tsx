@@ -28,7 +28,7 @@ export function ProfileEditor({ profile, onSave, onCancel, onDelete, focusRoutes
   const isCheckpoint = form.engine === "checkpoint";
 
   // O Engine só muda na criação. A porta acompanha o padrão do Engine enquanto o usuário não a mexeu;
-  // o Check Point entra sempre pelo IdP, então não leva usuário, senha nem OTP.
+  // o Check Point começa pelo IdP e nunca exige OTP antecipado: o gateway o pede no meio do login.
   const changeEngine = (engine: Engine) => {
     const patch: Partial<VpnProfile> =
       engine === "checkpoint"
@@ -51,7 +51,7 @@ export function ProfileEditor({ profile, onSave, onCancel, onDelete, focusRoutes
     setSaving(true);
     setError(null);
     try {
-      await onSave(form, !isCheckpoint && password ? password : undefined);
+      await onSave(form, form.auth_type === "Password" && password ? password : undefined);
     } catch (e) {
       setError(String(e));
       setSaving(false);
@@ -145,13 +145,6 @@ export function ProfileEditor({ profile, onSave, onCancel, onDelete, focusRoutes
           </label>
         </div>
 
-        {isCheckpoint && (
-          <span className="text-xs text-white/40">
-            Signs in through your identity provider, in the browser.
-          </span>
-        )}
-
-        {!isCheckpoint && (
         <div className="flex flex-col gap-1">
           <span className="text-xs text-white/40">Authentication</span>
           <div className="flex gap-4">
@@ -176,10 +169,16 @@ export function ProfileEditor({ profile, onSave, onCancel, onDelete, focusRoutes
               <span className="text-sm text-white/70">SAML</span>
             </label>
           </div>
+          {isCheckpoint && (
+            <span className="text-xs text-white/40">
+              {form.auth_type === "Saml"
+                ? "Signs in through your identity provider, in the browser."
+                : "If the gateway asks for a code (for example, sent by e-mail), the app asks for it while connecting."}
+            </span>
+          )}
         </div>
-        )}
 
-        {!isCheckpoint && form.auth_type === "Password" && (
+        {form.auth_type === "Password" && (
           <>
             <label className="flex flex-col gap-1">
               <span className="text-xs text-white/40">Username</span>
@@ -200,6 +199,7 @@ export function ProfileEditor({ profile, onSave, onCancel, onDelete, focusRoutes
                 placeholder={isNew ? "Enter password" : "Leave empty to keep current"}
               />
             </label>
+            {!isCheckpoint && (
             <label className="flex items-center gap-2 cursor-pointer">
               <input
                 type="checkbox"
@@ -209,6 +209,7 @@ export function ProfileEditor({ profile, onSave, onCancel, onDelete, focusRoutes
               />
               <span className="text-sm text-white/70">Require OTP on connect</span>
             </label>
+            )}
           </>
         )}
 

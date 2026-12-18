@@ -1,5 +1,6 @@
-//! Engine Check Point: túnel SSL com login pelo IdP. Canal de controle "CCC" em HTTPS com corpo em
-//! S-expression, listener local para o código do IdP e o túnel em `slim`. O protocolo está em
+//! Engine Check Point: túnel SSL com login pelo IdP ou por senha (com o OTP que o gateway pedir).
+//! Canal de controle "CCC" em HTTPS com corpo em S-expression, listener local para o código do
+//! IdP e o túnel em `slim`. O protocolo está em
 //! `docs/checkpoint-protocol.md`.
 
 pub mod sexp;
@@ -30,6 +31,10 @@ use sexp::Sexp;
 const LOGIN_PORT: u16 = 7779;
 /// Espera pelo login no navegador; o mesmo prazo do snx-rs.
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(120);
+/// Espera pelo OTP que o gateway pede no login por senha: o código por e-mail pode demorar a chegar.
+const OTP_TIMEOUT: Duration = Duration::from_secs(300);
+/// Desafios seguidos aceitos num login por senha antes de desistir de um gateway que não para de pedir.
+const MAX_CHALLENGES: usize = 3;
 const STEP_TIMEOUT: Duration = Duration::from_secs(15);
 /// Sem MTU no `hello_reply`, o mesmo valor do snx-rs.
 // shortcut: MTU fixo (funciona no gateway de validação), ler do gateway se algum anunciar um campo de MTU.
@@ -39,7 +44,7 @@ const DEFAULT_KEEPALIVE: Duration = Duration::from_secs(20);
 /// Tetos dos `timeouts` do `hello_reply`, para um valor absurdo do gateway não estourar a conta do prazo.
 const MAX_KEEPALIVE_SECS: u64 = 3600;
 const MAX_AUTH_TIMEOUT_SECS: u64 = 30 * 24 * 3600;
-/// Teto da mensagem de erro do gateway que entra na razão do `disconnected`.
+/// Teto da mensagem de erro e do pedido de OTP do gateway que chegam ao usuário.
 const MAX_ERROR_MESSAGE: usize = 200;
 /// Família de cliente que o canal de controle espera (o Endpoint Security VPN); não é o sistema.
 const CLIENT_TYPE: &str = "TRAC";
@@ -63,8 +68,9 @@ struct GatewaySession {
 
 /// Resposta de um passo do login.
 enum Step {
-    /// O gateway pede o código do IdP: sessão de autenticação e URL a abrir no navegador.
-    Challenge { auth_session: String, url: String },
+    /// O gateway pede mais um passo: sessão de autenticação e o `prompt` desofuscado (a URL do IdP
+    /// no SAML, o pedido de OTP no login por senha).
+    Challenge { auth_session: String, prompt: Option<String> },
     Done(GatewaySession),
 }
 
@@ -74,11 +80,15 @@ pub struct CheckPoint {
     /// Porta do Profile, para o canal de controle e o túnel.
     // shortcut: ignora o `tcpt_port` das informações do servidor (o gateway de validação usa a mesma porta), usar se algum gateway separar as portas.
     port: u16,
-    /// Id da opção de login do Profile; vazio usa a única opção de IdP.
+    /// Id da opção de login do Profile; vazio usa a única opção do método do Profile.
     login_option: String,
+    auth: Auth,
+    /// Vazio no SAML.
+    username: String,
     tls: Arc<GatewayTls>,
     login_port: u16,
     login_timeout: Duration,
+    otp_timeout: Duration,
     keepalive: Option<Duration>,
     next_id: AtomicU32,
     session: Option<GatewaySession>,
@@ -89,8 +99,8 @@ pub struct CheckPoint {
 
 impl CheckPoint {
     pub fn new(profile: &Profile, tls: Arc<GatewayTls>, log: LogFn, tuning: Tuning) -> Result<Self, String> {
-        if profile.auth != Auth::Saml {
-            return Err("Check Point profiles sign in only through the identity provider (auth saml)".into());
+        if profile.auth == Auth::Password && profile.username.trim().is_empty() {
+            return Err("A Check Point password Profile needs a user name".into());
         }
         let login_option = profile.realm.clone().unwrap_or_default();
         if login_option.len() > MAX_LOGIN_OPTION_LEN || !login_option.bytes().all(|b| b.is_ascii_alphanumeric() || b"_-.".contains(&b)) {
@@ -100,9 +110,12 @@ impl CheckPoint {
             host: profile.host.clone(),
             port: profile.port,
             login_option,
+            auth: profile.auth,
+            username: profile.username.trim().to_string(),
             tls,
             login_port: tuning.login_port.unwrap_or(LOGIN_PORT),
             login_timeout: tuning.login_timeout.unwrap_or(LOGIN_TIMEOUT),
+            otp_timeout: tuning.login_timeout.unwrap_or(OTP_TIMEOUT),
             keepalive: tuning.keepalive,
             next_id: AtomicU32::new(1),
             session: None,
@@ -164,20 +177,25 @@ impl CheckPoint {
             return Err("The gateway does not offer the SSL tunnel".into());
         }
         let options = info.get("login_options_data:login_options_list").map(Sexp::children).unwrap_or_default();
-        let is_idp = |o: &Sexp| o.get("factors").is_some_and(|f| f.children().iter().any(|f| f.text("factor_type") == Some("identity_provider")));
+        // O fator que a opção precisa ter para o método do Profile, e como as mensagens o chamam.
+        let (factor, kind, article) = match self.auth {
+            Auth::Saml => ("identity_provider", "identity provider", "an"),
+            Auth::Password => ("password", "password", "a"),
+        };
+        let fits = |o: &Sexp| o.get("factors").is_some_and(|f| f.children().iter().any(|f| f.text("factor_type") == Some(factor)));
         let ids = |list: &[&Sexp]| list.iter().filter_map(|o| o.text("id")).collect::<Vec<_>>().join(", ");
         if !self.login_option.is_empty() {
             return match options.iter().find(|o| o.text("id") == Some(&self.login_option)) {
-                Some(o) if is_idp(o) => Ok(self.login_option.clone()),
-                Some(_) => Err(format!("Login option {} is not an identity provider login", self.login_option)),
+                Some(o) if fits(o) => Ok(self.login_option.clone()),
+                Some(_) => Err(format!("Login option {} is not {} {} login", self.login_option, article, kind)),
                 None => Err(format!("The gateway has no login option {}; available: {}", self.login_option, ids(&options))),
             };
         }
-        let idp: Vec<&Sexp> = options.into_iter().filter(|o| is_idp(o)).collect();
-        match idp.as_slice() {
+        let fitting: Vec<&Sexp> = options.into_iter().filter(|o| fits(o)).collect();
+        match fitting.as_slice() {
             [one] => one.text("id").map(str::to_string).ok_or_else(|| "Login option without an id".into()),
-            [] => Err("The gateway offers no identity provider login".into()),
-            several => Err(format!("The gateway offers several identity provider logins; set the login option to one of: {}", ids(several))),
+            [] => Err(format!("The gateway offers no {} login", kind)),
+            several => Err(format!("The gateway offers several {} logins; set the login option to one of: {}", kind, ids(several))),
         }
     }
 
@@ -186,20 +204,14 @@ impl CheckPoint {
         let session_id = data.text("session_id").unwrap_or_default().to_string();
         let reveal = |path: &str| data.text(path).and_then(|v| sexp::deobfuscate(v).ok()).map(|v| String::from_utf8_lossy(&v).into_owned());
         match data.text("authn_status") {
-            Some("continue") => match reveal("prompt") {
-                Some(url) if url.starts_with("https://") => Ok(Step::Challenge { auth_session: session_id, url }),
-                _ => Err(LoginError::Failed("The gateway asked for a login step other than the identity provider".into())),
-            },
+            Some("continue") => Ok(Step::Challenge { auth_session: session_id, prompt: reveal("prompt") }),
             Some("done") if data.text("is_authenticated") == Some("true") => match reveal("active_key").filter(|k| !k.is_empty()) {
                 Some(key) => Ok(Step::Done(GatewaySession { id: session_id, key })),
                 None => Err(LoginError::Failed("The gateway returned no session key".into())),
             },
             Some("done") => Err(LoginError::Refused(format!(
                 "Login failed: {}",
-                reveal("error_message")
-                    .map(|m| m.chars().filter(|c| !c.is_control()).take(MAX_ERROR_MESSAGE).collect::<String>())
-                    .filter(|m| !m.is_empty())
-                    .unwrap_or_else(|| "the gateway refused the login".into())
+                reveal("error_message").map(|m| clean(&m)).filter(|m| !m.is_empty()).unwrap_or_else(|| "the gateway refused the login".into())
             ))),
             _ => Err(LoginError::Failed("Unexpected gateway answer to the login".into())),
         }
@@ -223,6 +235,28 @@ impl CheckPoint {
         }
     }
 
+    /// Espera o código do IdP no listener local, depois de anunciar a URL.
+    async fn idp_code(&self, url: String, waiting: &(dyn Fn(Waiting) + Sync)) -> Result<String, LoginError> {
+        let listener = browser_login::listen(self.login_port, "Check Point Endpoint Security or snx-rs").await.map_err(LoginError::Failed)?;
+        waiting(Waiting::Browser(url));
+        tokio::time::timeout(self.login_timeout, browser_login::wait_for(listener, extract_code))
+            .await
+            .map_err(|_| LoginError::Failed(format!("Identity provider login timed out after {} s", self.login_timeout.as_secs_f32())))?
+            .map_err(LoginError::Failed)
+    }
+
+    /// Pede ao usuário o OTP do desafio (o código por e-mail) e espera que um cliente o mande.
+    async fn otp(&self, prompt: &str, waiting: &(dyn Fn(Waiting) + Sync)) -> Result<String, LoginError> {
+        let prompt = Some(clean(prompt)).filter(|p| !p.is_empty()).unwrap_or_else(|| "Enter the one-time code the gateway sent you".into());
+        let (answer, otp) = tokio::sync::oneshot::channel();
+        waiting(Waiting::Otp { prompt, answer });
+        let timeout = self.otp_timeout;
+        tokio::time::timeout(timeout, otp)
+            .await
+            .map_err(|_| LoginError::Failed(format!("No OTP was entered within {} s", timeout.as_secs_f32())))?
+            .map_err(|_| LoginError::Failed("The OTP wait ended without an answer".into()))
+    }
+
     fn client_hello(&self, key: &str) -> Sexp {
         Sexp::obj(
             "client_hello",
@@ -235,6 +269,11 @@ impl CheckPoint {
             ],
         )
     }
+}
+
+/// Texto do gateway que chega ao usuário: sem caracteres de controle e cortado em `MAX_ERROR_MESSAGE`.
+fn clean(text: &str) -> String {
+    text.chars().filter(|c| !c.is_control()).take(MAX_ERROR_MESSAGE).collect::<String>().trim().to_string()
 }
 
 /// O código de uma linha `GET /<código> HTTP/1.x`, só com caracteres de URL sem escape especial.
@@ -291,7 +330,7 @@ fn suffixes(node: Option<&Sexp>) -> Vec<String> {
 }
 
 impl engine::Engine for CheckPoint {
-    async fn login(&mut self, _credentials: &Credentials, waiting: &(dyn Fn(Waiting) + Sync)) -> Result<(), LoginError> {
+    async fn login(&mut self, credentials: &Credentials, waiting: &(dyn Fn(Waiting) + Sync)) -> Result<(), LoginError> {
         use LoginError::Failed;
         let client_info = Sexp::obj(
             "",
@@ -305,48 +344,48 @@ impl engine::Engine for CheckPoint {
             "",
             vec![("client_name", Sexp::val("VPN Connect")), ("client_ver", Sexp::val(env!("CARGO_PKG_VERSION"))), ("os_name", Sexp::val("macOS"))],
         );
+        // No SAML usuário e senha vão vazios; o gateway responde com a URL do IdP.
         let start = Sexp::obj(
             "",
             vec![
                 ("client_type", Sexp::val(CLIENT_TYPE)),
-                ("username", Sexp::val(sexp::obfuscate(b""))),
-                ("password", Sexp::val(sexp::obfuscate(b""))),
+                ("username", Sexp::val(sexp::obfuscate(self.username.as_bytes()))),
+                ("password", Sexp::val(sexp::obfuscate(credentials.password.as_bytes()))),
                 ("client_logging_data", identity),
                 ("selectedLoginOption", Sexp::val(option)),
             ],
         );
-        let step = Self::auth_step(&self.request("UserPass", "", start).await.map_err(Failed)?)?;
-        let (auth_session, url) = match step {
-            Step::Challenge { auth_session, url } => (auth_session, url),
-            Step::Done(session) => {
-                self.session = Some(session);
-                return Ok(());
-            }
-        };
-
-        let listener = browser_login::listen(self.login_port, "Check Point Endpoint Security or snx-rs").await.map_err(Failed)?;
-        waiting(Waiting::Browser(url));
-        let code = tokio::time::timeout(self.login_timeout, browser_login::wait_for(listener, extract_code))
-            .await
-            .map_err(|_| Failed(format!("Identity provider login timed out after {} s", self.login_timeout.as_secs_f32())))?
-            .map_err(Failed)?;
-
-        let answer = Sexp::obj(
-            "",
-            vec![
-                ("client_type", Sexp::val(CLIENT_TYPE)),
-                ("auth_session_id", Sexp::val(auth_session.clone())),
-                ("user_input", Sexp::val(sexp::obfuscate(code.as_bytes()))),
-            ],
-        );
-        // "MultiChallange" é a grafia do protocolo.
-        match Self::auth_step(&self.request("MultiChallange", &auth_session, answer).await.map_err(Failed)?)? {
-            Step::Done(session) => {
-                self.session = Some(session);
-                Ok(())
-            }
-            Step::Challenge { .. } => Err(Failed("The gateway asked for another login step after the identity provider".into())),
+        let mut step = Self::auth_step(&self.request("UserPass", "", start).await.map_err(Failed)?)?;
+        for challenge in 1.. {
+            let (auth_session, prompt) = match step {
+                Step::Done(session) => {
+                    self.session = Some(session);
+                    return Ok(());
+                }
+                Step::Challenge { auth_session, prompt } => (auth_session, prompt),
+            };
+            let input = match self.auth {
+                // O IdP é um passo só: outro desafio depois do código é um login que o Engine não conhece.
+                Auth::Saml if challenge > 1 => return Err(Failed("The gateway asked for another login step after the identity provider".into())),
+                Auth::Saml => match prompt {
+                    Some(url) if url.starts_with("https://") => self.idp_code(url, waiting).await?,
+                    _ => return Err(Failed("The gateway asked for a login step other than the identity provider".into())),
+                },
+                Auth::Password if challenge > MAX_CHALLENGES => return Err(Failed("The gateway kept asking for more login steps".into())),
+                Auth::Password => self.otp(prompt.as_deref().unwrap_or_default(), waiting).await?,
+            };
+            let answer = Sexp::obj(
+                "",
+                vec![
+                    ("client_type", Sexp::val(CLIENT_TYPE)),
+                    ("auth_session_id", Sexp::val(auth_session.clone())),
+                    ("user_input", Sexp::val(sexp::obfuscate(input.as_bytes()))),
+                ],
+            );
+            // "MultiChallange" é a grafia do protocolo.
+            step = Self::auth_step(&self.request("MultiChallange", &auth_session, answer).await.map_err(Failed)?)?;
         }
+        unreachable!("the challenge loop only ends by returning")
     }
 
     /// Abre o túnel SSL, apresenta a chave da sessão, lê a rede do `hello_reply` e pede as faixas

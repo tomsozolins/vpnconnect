@@ -5,7 +5,7 @@ Cliente macOS para VPNs FortiGate SSL-VPN e Check Point, com um Engine próprio 
 ## Language
 
 **Profile**:
-A configuração salva de um gateway VPN: Engine, host, porta, método de autenticação, certificados confiáveis e domínios DNS. O Engine é fixo depois da criação; no Check Point o Profile entra sempre pelo IdP, sem usuário, senha nem OTP.
+A configuração salva de um gateway VPN: Engine, host, porta, método de autenticação, certificados confiáveis e domínios DNS. O Engine é fixo depois da criação; no Check Point o Profile entra pelo IdP (sem usuário nem senha) ou por senha, e nunca exige OTP antecipado: o gateway o pede no meio do login.
 _Avoid_: Connection, account, server
 
 **Helper**:
@@ -13,11 +13,11 @@ O daemon privilegiado que roda como root. É o dono da sessão: hospeda o Engine
 _Avoid_: Daemon, service, agent
 
 **Engine**:
-A implementação de um protocolo de VPN dentro do Helper: faz o login e o túnel e entrega a configuração à camada de rede. Existem dois: o Fortinet SSL VPN e o Check Point (túnel SSL, com o login pelo IdP). O Profile escolhe o seu na criação (`engine`).
+A implementação de um protocolo de VPN dentro do Helper: faz o login e o túnel e entrega a configuração à camada de rede. Existem dois: o Fortinet SSL VPN e o Check Point (túnel SSL, com o login pelo IdP ou por senha). O Profile escolhe o seu na criação (`engine`).
 _Avoid_: Motor externo, backend, driver
 
 **Login option**:
-O id da opção de login do gateway Check Point, a que leva ao IdP. Fica no campo `realm` do Profile e é opcional: vazio, vale a única opção do gateway.
+O id da opção de login do gateway Check Point, a do método do Profile (IdP ou senha). Fica no campo `realm` do Profile e é opcional: vazio, vale a única opção do gateway para esse método.
 _Avoid_: Realm (no Check Point), login method
 
 **Auto-trust**:
@@ -33,7 +33,7 @@ Opção do Profile com as redes, em CIDR IPv4, que passam pelo túnel. Preenchid
 _Avoid_: Split routes, rotas customizadas
 
 **OTP**:
-Código de uso único que o usuário digita para concluir o segundo fator de um Profile com senha.
+Código de uso único que o usuário digita para concluir o segundo fator de um Profile com senha. No Fortinet vai no `connect` (`--otp`); no Check Point o gateway o pede no meio do login (estado `waiting-otp`) e o usuário o manda com o comando `otp` (na CLI, `vpnconnect otp`).
 _Avoid_: Token, 2FA code, TOTP code
 
 **FortiToken push**:

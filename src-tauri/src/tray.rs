@@ -106,6 +106,7 @@ fn build_tray_menu(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wr
         ConnectionState::Connecting { .. }
             | ConnectionState::WaitingSaml { .. }
             | ConnectionState::WaitingPush { .. }
+            | ConnectionState::WaitingOtp { .. }
             | ConnectionState::Disconnecting
     );
 
@@ -117,6 +118,7 @@ fn build_tray_menu(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wr
         ConnectionState::Connecting { .. } => "Connecting...".to_string(),
         ConnectionState::WaitingSaml { .. } => "Waiting for login in your browser...".to_string(),
         ConnectionState::WaitingPush { .. } => "Approve on your phone...".to_string(),
+        ConnectionState::WaitingOtp { .. } => "Enter the code in the app...".to_string(),
         ConnectionState::Connected { ip, .. } => format!("Connected ({})", ip),
         ConnectionState::Disconnecting => "Disconnecting...".to_string(),
         ConnectionState::Error { message } => format!("Error: {}", truncate(message, 30)),

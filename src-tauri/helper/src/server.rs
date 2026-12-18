@@ -168,6 +168,10 @@ fn handle_request(session: &Arc<Session>, parsed: serde_json::Result<Value>) -> 
             Ok(()) => Response::ok(None),
             Err(e) => Response::error(e),
         },
+        Ok(Request::Otp { otp }) => match session.answer_otp(&otp) {
+            Ok(()) => Response::ok(None),
+            Err(e) => Response::error(e),
+        },
         Err(msg) => Response::error(msg),
     }
 }

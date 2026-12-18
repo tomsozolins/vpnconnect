@@ -22,6 +22,7 @@ const STATUS_CONFIG: Record<
   Connecting: { color: "bg-yellow-400", bg: "bg-black/40 border border-yellow-500/20", label: "Connecting..." },
   WaitingSaml: { color: "bg-yellow-400", bg: "bg-black/40 border border-yellow-500/20", label: "Waiting for login in your browser..." },
   WaitingPush: { color: "bg-yellow-400", bg: "bg-black/40 border border-yellow-500/20", label: "Waiting for approval on your phone..." },
+  WaitingOtp: { color: "bg-yellow-400", bg: "bg-black/40 border border-yellow-500/20", label: "Waiting for the code the gateway sent you..." },
   Connected: { color: "bg-green-400", bg: "bg-black/40 border border-green-500/20", label: "Connected" },
   Disconnecting: { color: "bg-orange-400", bg: "bg-black/40 border border-orange-500/20", label: "Disconnecting..." },
   Error: { color: "bg-red-400", bg: "bg-black/40 border border-red-500/20", label: "Error" },
@@ -70,7 +71,7 @@ export function ConnectionStatus({
   }, [status.state, pushHint]);
 
   const isConnected = status.state === "Connected";
-  const isBusy = status.state === "Connecting" || status.state === "WaitingSaml" || status.state === "WaitingPush" || status.state === "Disconnecting";
+  const isBusy = status.state === "Connecting" || status.state === "WaitingSaml" || status.state === "WaitingPush" || status.state === "WaitingOtp" || status.state === "Disconnecting";
 
   return (
     <div className={`rounded-xl p-4 ${config.bg}`}>

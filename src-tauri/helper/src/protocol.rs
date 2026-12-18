@@ -32,6 +32,8 @@ pub enum Request {
         #[serde(default)]
         otp: Option<String>,
     },
+    /// OTP que o gateway pediu no meio do login (`waiting-otp`); só no corpo, nunca em log.
+    Otp { otp: String },
 }
 
 impl Request {

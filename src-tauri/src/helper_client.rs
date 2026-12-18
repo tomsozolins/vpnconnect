@@ -220,6 +220,11 @@ pub fn connect(path: &Path, profile: &VpnProfile, creds: &Credentials, otp: Opti
     request(path, &connect_request(profile, creds, otp, dns_fallback_servers)).map(|_| ())
 }
 
+/// Manda o OTP que o gateway pediu no meio do login (`waiting-otp`).
+pub fn send_otp(path: &Path, otp: &str) -> Result<(), HelperError> {
+    request(path, &json!({"v": 2, "cmd": "otp", "otp": otp})).map(|_| ())
+}
+
 pub fn disconnect(path: &Path) -> Result<(), HelperError> {
     request(path, &json!({"v": 2, "cmd": "disconnect"})).map(|_| ())
 }
@@ -258,6 +263,7 @@ fn parse_state(v: &Value) -> Option<ConnectionState> {
         "connecting" => ConnectionState::Connecting { profile_id: text("profile_id") },
         "waiting-saml" => ConnectionState::WaitingSaml { profile_id: text("profile_id"), url: text("url") },
         "waiting-push" => ConnectionState::WaitingPush { profile_id: text("profile_id") },
+        "waiting-otp" => ConnectionState::WaitingOtp { profile_id: text("profile_id"), prompt: text("prompt") },
         "connected" => ConnectionState::Connected {
             profile_id: text("profile_id"),
             ip: v["ip"].as_str().unwrap_or("unknown").to_string(),

@@ -24,6 +24,9 @@ pub enum Waiting {
     Browser(String),
     /// O gateway mandou a notificação; o usuário aprova no celular.
     Push,
+    /// O gateway pediu um OTP no meio do login (o código por e-mail do Check Point por senha):
+    /// `prompt` é o texto do gateway e o OTP que o usuário mandar chega por `answer`.
+    Otp { prompt: String, answer: tokio::sync::oneshot::Sender<String> },
 }
 
 /// Por que o login falhou.
@@ -46,7 +49,7 @@ pub struct Tuning {
     pub push_timeout: Option<Duration>,
     /// Porta do listener do login pelo IdP do Check Point (7779 na produção).
     pub login_port: Option<u16>,
-    /// Espera pelo login no navegador do Check Point (120 s na produção).
+    /// Espera pelo usuário no login do Check Point: navegador (120 s na produção) ou OTP (300 s).
     pub login_timeout: Option<Duration>,
 }
 

@@ -55,6 +55,10 @@ impl VpnManager {
             "WaitingPush" => ConnectionState::WaitingPush {
                 profile_id: payload.profile_id.clone().unwrap_or_default(),
             },
+            "WaitingOtp" => ConnectionState::WaitingOtp {
+                profile_id: payload.profile_id.clone().unwrap_or_default(),
+                prompt: payload.message.clone().unwrap_or_default(),
+            },
             "Connected" => ConnectionState::Connected {
                 profile_id: payload.profile_id.clone().unwrap_or_default(),
                 ip: payload.ip.clone().unwrap_or_else(|| "unknown".into()),
@@ -242,11 +246,10 @@ impl VpnManager {
             }
         }
         profile.normalize_for_engine();
-        let engine = profile.engine;
         let saved = self.profile_store.upsert(profile)?;
         if let Some(pwd) = password {
-            // O Check Point não tem senha.
-            if !pwd.is_empty() && engine == Engine::Fortinet {
+            // O Check Point SAML não tem senha.
+            if !pwd.is_empty() && (saved.engine == Engine::Fortinet || saved.auth_type == AuthType::Password) {
                 keychain::set_password(&saved.id, &pwd)?;
             }
         }
@@ -289,11 +292,8 @@ fn resolve_password_creds(profile: &VpnProfile) -> Result<(String, String), Stri
     Ok((username.to_string(), password))
 }
 
-/// As credenciais do `connect`: usuário e senha do Keychain, ou nenhuma no SAML e no Check Point.
+/// As credenciais do `connect`: usuário e senha do Keychain, ou nenhuma no SAML.
 pub(crate) fn resolve_credentials(profile: &VpnProfile) -> Result<Credentials, String> {
-    if profile.engine == Engine::Checkpoint {
-        return Ok(Credentials::Saml);
-    }
     match profile.auth_type {
         AuthType::Password => resolve_password_creds(profile).map(|(username, password)| Credentials::Password { username, password }),
         AuthType::Saml => Ok(Credentials::Saml),
@@ -428,21 +428,18 @@ mod tests {
     }
 
     #[test]
-    fn test_save_profile_checkpoint_is_always_saml_without_credentials() {
+    fn test_save_profile_checkpoint_saml_drops_the_username_otp_and_password() {
         let (mgr, dir) = manager_in_temp_dir();
         let profile = VpnProfile {
             name: "Cp".into(),
             engine: Engine::Checkpoint,
-            auth_type: AuthType::Password,
+            auth_type: AuthType::Saml,
             username: Some("alice".into()),
             otp_required: true,
             ..VpnProfile::default()
         };
-
         let saved = mgr.save_profile(profile, Some("s3cret".into())).unwrap();
-
         assert_eq!((saved.auth_type.clone(), saved.username.clone(), saved.otp_required), (AuthType::Saml, None, false));
-        assert_eq!(mgr.get_profiles().unwrap()[0].auth_type, AuthType::Saml);
         // Nunca chegou ao Keychain.
         assert_eq!(keychain::get_password(&saved.id).unwrap(), None);
         let _ = keychain::delete_password(&saved.id);
@@ -450,10 +447,12 @@ mod tests {
     }
 
     #[test]
-    fn test_checkpoint_profile_never_resolves_a_password() {
-        // Mesmo que o arquivo traga auth Password, o Check Point entra pelo IdP.
-        let profile = VpnProfile { engine: Engine::Checkpoint, ..password_profile(Some("john")) };
-        assert!(matches!(resolve_credentials(&profile), Ok(Credentials::Saml)));
+    fn test_checkpoint_profile_follows_its_auth_type() {
+        let saml = VpnProfile { engine: Engine::Checkpoint, auth_type: AuthType::Saml, ..password_profile(None) };
+        assert!(matches!(resolve_credentials(&saml), Ok(Credentials::Saml)));
+        // Por senha, o usuário é obrigatório como no Fortinet.
+        let password = VpnProfile { engine: Engine::Checkpoint, ..password_profile(None) };
+        assert!(resolve_credentials(&password).err().unwrap().contains("no username"));
     }
 
     #[test]

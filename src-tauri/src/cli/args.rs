@@ -34,7 +34,7 @@ pub enum Cmd {
         organization behind the VPN can then see all of this traffic; only a human decides whether to \
         keep it or limit the Profile with `profile edit --route`.\n\n\
         With --json, prints the Helper's state as-is (state, profile_id, ip, since, expires_at, \
-        dns_servers, dns_suffixes, full_tunnel, url, reason, cause, cert_digest; only the fields of the current \
+        dns_servers, dns_suffixes, full_tunnel, url, prompt, reason, cause, cert_digest; only the fields of the current \
         state) plus \"profile\": {\"id\", \"name\"}, or null when no session is active. \"name\" is \
         null when the Profile no longer exists on this Mac.")]
     Status,
@@ -46,9 +46,13 @@ pub enum Cmd {
         no password flag), an OTP Profile needs --otp (else OTP_REQUIRED), --otp on a Check Point \
         Profile is refused with INVALID_ARGUMENT, extra_args only print a warning, and the DNS fallback setting applies. Refused with SESSION_ACTIVE when a session \
         is already active.\n\n\
+        Check Point password Profile: after the password the gateway may ask for an OTP (often a code it \
+        sends by e-mail). Then stderr shows the gateway's prompt and `connect` keeps waiting: send the \
+        code from another command with `vpnconnect otp <code>`. The code is a human step; raise --timeout \
+        if the e-mail is slow.\n\n\
         If the session comes up in full tunnel (all of this machine's traffic through the VPN), a warning \
         goes to stderr; the exit code is still 0.\n\n\
-        SAML and Check Point: opens the login URL in the default browser and prints it on stderr; \
+        SAML (Fortinet or Check Point): opens the login URL in the default browser and prints it on stderr; \
         --no-browser only prints it. The login at the identity provider is a human step. FortiToken push: stderr says it waits for the approval on the phone.\n\n\
         After --timeout seconds without a session, or on Ctrl-C, the pending login is cancelled \
         (exit 1 TIMEOUT, or 130). An untrusted certificate fails with CERT_UNTRUSTED and the \
@@ -66,11 +70,23 @@ pub enum Cmd {
         #[arg(long)]
         no_browser: bool,
     },
-    /// End the session or cancel a pending login (SAML, push), from the app or the CLI
-    #[command(long_about = "End the VPN session, connected or still logging in (SAML, push), \
+    /// End the session or cancel a pending login (SAML, push, OTP), from the app or the CLI
+    #[command(long_about = "End the VPN session, connected or still logging in (SAML, push, OTP), \
         whether the app or the CLI started it. Waits until the Helper reports disconnected and \
         prints the status. Without a session it is not an error: exits 0 and says so on stderr.")]
     Disconnect,
+    /// Send the OTP the gateway asked for during a pending login
+    #[command(long_about = "Send the OTP that the gateway asked for in the middle of a login (state \
+        \"waiting-otp\", with the gateway's \"prompt\"), as on a Check Point password Profile that \
+        sends a code by e-mail. The `connect` that is waiting, from the app or the CLI, goes on by \
+        itself; this command prints the state right after the Helper takes the code (\"connecting\").\n\n\
+        Without a login waiting for an OTP it fails with NO_OTP_PENDING (exit 1). A code with control \
+        or non-ASCII characters, or longer than 256, fails with INVALID_ARGUMENT. A wrong code ends the \
+        login with LOGIN_FAILED on the `connect`. The code comes from the human, fresh; never reuse one.")]
+    Otp {
+        /// The code the gateway asked for
+        otp: String,
+    },
     /// Stream the Helper events as NDJSON until Ctrl-C
     #[command(
         long_about = "Stream the Helper events as NDJSON (one JSON object per line on stdout, always, with or \
@@ -83,7 +99,7 @@ pub enum Cmd {
         after_help = "Each line has an \"event\" field that says which one it is:\n\
             \x20 {\"event\":\"state\",\"state\":\"connected\",\"profile_id\":\"…\",\"ip\":\"10.0.0.2\",\"since\":\"…\",\"expires_at\":\"…\",\"dns_servers\":[…],\"dns_suffixes\":[…],\"full_tunnel\":false,\"profile\":{\"id\":\"…\",\"name\":\"…\"}}\n\
             \x20   the session state, the same fields as `status --json` plus \"event\"; the other states are \"connecting\",\n\
-            \x20   \"waiting-saml\" (with \"url\"), \"waiting-push\" and \"disconnected\" (with \"reason\", \"cause\" (tunnel-dropped, expired, login-failed) or \"cert_digest\" when they apply)\n\
+            \x20   \"waiting-saml\" (with \"url\"), \"waiting-push\", \"waiting-otp\" (with \"prompt\") and \"disconnected\" (with \"reason\", \"cause\" (tunnel-dropped, expired, login-failed) or \"cert_digest\" when they apply)\n\
             \x20 {\"event\":\"log\",\"line\":\"…\"}                                  a line of the Helper's session log\n\
             \x20 {\"event\":\"bandwidth\",\"rx_bytes\":1024,\"tx_bytes\":512}      session totals in IP bytes, every few seconds\n\
             \x20 {\"event\":\"expiring\",\"expires_at\":\"…\"}                      the session expires soon (once per session)\n\
@@ -158,11 +174,13 @@ pub enum ProfileCmd {
     #[command(long_about = "Create a Profile and print it. --name and --host are required and the name must be \
         unique. Defaults are the app's: Fortinet engine, port 8443, password authentication, no OTP, no \
         DNS domains. The password is not set here: pipe it to `profile set-password --password-stdin`.\n\n\
-        --engine checkpoint makes a Check Point Profile: it always signs in through the identity \
-        provider, in the browser (a human step), so --auth is optional and only accepts saml, and the \
-        default port is 443. --username, --otp-required and --auth password are refused with \
-        INVALID_ARGUMENT, and so is `profile set-password` on it. --realm holds the login option id; \
-        leave it out when the gateway offers a single option. The engine is fixed after creation.")]
+        --engine checkpoint makes a Check Point Profile, with port 443 and --auth saml as the defaults. \
+        With --auth saml it signs in through the identity provider, in the browser (a human step), without user name or \
+        password. With --auth password it takes --username and the password from `profile set-password`, \
+        and the gateway may ask for an OTP during the login (`vpnconnect otp`). --otp-required is refused \
+        with INVALID_ARGUMENT, and so is `profile set-password` on a SAML one. --realm holds the login \
+        option id; leave it out when the gateway offers a single option of the Profile's method. The \
+        engine is fixed after creation.")]
     Add {
         /// Profile name, unique among Profiles
         #[arg(long)]
@@ -181,8 +199,8 @@ pub enum ProfileCmd {
         including trusted certificates, keep their value. --dns-domain replaces the whole list; \
         --clear-dns-domains empties it. --route replaces the whole list of networks; --clear-routes \
         empties it. An empty --username or --realm clears it. The engine cannot \
-        be changed. On a Check Point Profile, --username, --otp-required and --auth password are refused \
-        with INVALID_ARGUMENT; --realm is the login option.")]
+        be changed. On a Check Point Profile, --otp-required is refused with INVALID_ARGUMENT; --realm is \
+        the login option.")]
     Edit {
         /// Profile id or exact name
         profile: String,
@@ -243,10 +261,10 @@ pub struct Fields {
     /// Gateway port (default 8443, or 443 for Check Point)
     #[arg(long)]
     pub port: Option<u16>,
-    /// Authentication method; saml never asks for an OTP; Check Point only accepts saml
+    /// Authentication method; saml never asks for an OTP
     #[arg(long, value_enum)]
     pub auth: Option<Auth>,
-    /// User name, for password authentication (refused for Check Point)
+    /// User name, for password authentication
     #[arg(long)]
     pub username: Option<String>,
     /// Realm of the gateway login; for Check Point, the login option id (optional)

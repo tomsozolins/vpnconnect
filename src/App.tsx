@@ -156,7 +156,7 @@ function App() {
   const selectedProfile = profiles.find((p) => p.id === selectedProfileId);
   const profileName = selectedProfile?.name ?? "";
   const activeProfile = profiles.find((p) => p.id === activeProfileId);
-  const pushHint = activeProfile?.auth_type === "Password" && !needsOtp(activeProfile);
+  const pushHint = activeProfile?.engine === "fortinet" && activeProfile.auth_type === "Password" && !needsOtp(activeProfile);
 
   const handleConnect = async () => {
     if (!selectedProfileId) return;
@@ -177,6 +177,15 @@ function App() {
       await connect(profileId, otp);
     } catch {
       // Error is handled via status events
+    }
+  };
+
+  // OTP que o gateway pediu no meio do login (Check Point por senha); o estado segue pelos eventos.
+  const handleGatewayOtp = async (otp: string) => {
+    try {
+      await invoke("send_otp", { otp });
+    } catch (e) {
+      console.error("Send OTP failed:", e);
     }
   };
 
@@ -357,6 +366,16 @@ function App() {
       )}
 
       {/* Diálogo de OTP */}
+      {status.state === "WaitingOtp" && (
+        <OtpDialog
+          key={status.message ?? ""}
+          profileName={activeProfile?.name ?? ""}
+          prompt={status.message ?? undefined}
+          onSubmit={handleGatewayOtp}
+          onCancel={handleDisconnect}
+        />
+      )}
+
       {otpProfile && (
         <OtpDialog
           profileName={otpProfile.name}

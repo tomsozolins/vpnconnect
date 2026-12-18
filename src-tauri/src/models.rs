@@ -85,17 +85,20 @@ impl Default for VpnProfile {
 }
 
 impl VpnProfile {
-    /// A regra do Engine sobre o que o Profile guarda, comum à GUI e à CLI: o Check Point entra
-    /// sempre por SAML, sem usuário nem OTP. Chamada em `VpnManager::save_profile`.
+    /// A regra do Engine sobre o que o Profile guarda, comum à GUI e à CLI: o Check Point não tem
+    /// `otp_required` (o gateway pede o OTP no meio do login) e no SAML não tem usuário. Chamada em
+    /// `VpnManager::save_profile`.
     pub fn normalize_for_engine(&mut self) {
         if self.engine == Engine::Checkpoint {
-            self.auth_type = AuthType::Saml;
-            self.username = None;
             self.otp_required = false;
+            if self.auth_type == AuthType::Saml {
+                self.username = None;
+            }
         }
     }
 
-    /// Profile Fortinet com senha que exige OTP a cada conexão; o Check Point entra só pelo IdP.
+    /// Profile Fortinet com senha que exige OTP a cada conexão; no Check Point o gateway pede o OTP
+    /// no meio do login (`waiting-otp`).
     pub fn needs_otp(&self) -> bool {
         self.engine == Engine::Fortinet && self.auth_type == AuthType::Password && self.otp_required
     }
@@ -114,6 +117,8 @@ pub enum ConnectionState {
     WaitingSaml { profile_id: String, url: String },
     /// Push do FortiToken enviado, aguardando aprovação no celular.
     WaitingPush { profile_id: String },
+    /// O gateway pediu um OTP no meio do login (Check Point por senha); `prompt` é o texto dele.
+    WaitingOtp { profile_id: String, prompt: String },
     Connected {
         profile_id: String,
         ip: String,
@@ -189,6 +194,12 @@ impl From<&ConnectionState> for ConnectionStatusPayload {
             ConnectionState::WaitingPush { profile_id } => ConnectionStatusPayload {
                 state: "WaitingPush".into(),
                 profile_id: Some(profile_id.clone()),
+                ..Default::default()
+            },
+            ConnectionState::WaitingOtp { profile_id, prompt } => ConnectionStatusPayload {
+                state: "WaitingOtp".into(),
+                profile_id: Some(profile_id.clone()),
+                message: Some(prompt.clone()),
                 ..Default::default()
             },
             ConnectionState::Connected {
@@ -272,14 +283,20 @@ mod tests {
 
     #[test]
     fn test_normalize_for_engine() {
-        let mut checkpoint = VpnProfile {
+        let checkpoint = |auth_type| VpnProfile {
             engine: Engine::Checkpoint,
+            auth_type,
             username: Some("alice".into()),
             otp_required: true,
             ..VpnProfile::default()
         };
-        checkpoint.normalize_for_engine();
-        assert_eq!((checkpoint.auth_type, checkpoint.username, checkpoint.otp_required), (AuthType::Saml, None, false));
+        // O Check Point por senha guarda o usuário; nenhum guarda `otp_required`.
+        let mut password = checkpoint(AuthType::Password);
+        password.normalize_for_engine();
+        assert_eq!((password.auth_type, password.username.as_deref(), password.otp_required), (AuthType::Password, Some("alice"), false));
+        let mut saml = checkpoint(AuthType::Saml);
+        saml.normalize_for_engine();
+        assert_eq!((saml.auth_type, saml.username, saml.otp_required), (AuthType::Saml, None, false));
 
         // O Fortinet fica como está.
         let mut fortinet = VpnProfile { username: Some("alice".into()), otp_required: true, ..VpnProfile::default() };

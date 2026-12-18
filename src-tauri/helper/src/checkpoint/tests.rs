@@ -454,23 +454,194 @@ async fn unknown_engine_is_an_invalid_request() {
 }
 
 #[tokio::test]
-async fn checkpoint_profile_with_password_auth_is_refused_before_any_login() {
-    let gw = FakeCheckpoint::start(CheckpointOptions::default()).await;
+async fn password_profile_without_a_user_name_is_refused_before_any_login() {
+    let gw = FakeCheckpoint::start(password_options()).await;
     let (path, os) = start(&gw, None).await;
     let mut c = client(&path).await;
-    let mut profile = gw.profile();
-    profile["auth"] = json!("password");
-    let error = refused(&mut c, connect_cmd(profile)).await;
-    assert!(error.contains("saml"), "{}", error);
+    let mut profile = gw.password_profile();
+    profile["username"] = json!("  ");
+    let error = refused(&mut c, password_connect_cmd(profile, CP_PASSWORD)).await;
+    assert!(error.contains("needs a user name"), "{}", error);
     assert!(gw.requests().is_empty());
     assert!(os.calls().is_empty());
+}
+
+// ---- Login por senha, com o OTP que o gateway pede ----
+
+fn password_options() -> CheckpointOptions {
+    CheckpointOptions { login_options: Some(vec![("vpn_Corp_Pass", "password"), (PASSWORD_OPTION, "password"), (LOGIN_OPTION, "identity_provider")]), ..Default::default() }
+}
+
+fn password_connect_cmd(profile: Value, password: &str) -> Value {
+    json!({"v": 2, "cmd": "connect", "profile": profile, "password": password})
+}
+
+fn otp_cmd(otp: &str) -> Value {
+    json!({"v": 2, "cmd": "otp", "otp": otp})
+}
+
+/// Conecta por senha até o `waiting-otp`; devolve o estado e os quadros vistos.
+async fn waiting_otp(gw: &FakeCheckpoint, tuning: Tuning) -> (Client, Arc<FakeOs>, Value) {
+    let (path, os) = start_tuned(gw, None, tuning).await;
+    let mut c = client(&path).await;
+    let state = next_state_after(&mut c, password_connect_cmd(gw.password_profile(), CP_PASSWORD)).await;
+    (c, os, state)
+}
+
+/// Manda o OTP e devolve a resposta.
+async fn answer(c: &mut Client, otp: &str) -> Value {
+    c.send(otp_cmd(otp)).await;
+    loop {
+        let v = c.recv_skipping_logs().await;
+        if v["type"] == "response" {
+            return v;
+        }
+    }
+}
+
+#[tokio::test]
+async fn password_login_waits_for_the_emailed_otp_and_connects_without_leaking_secrets() {
+    let gw = FakeCheckpoint::start(password_options()).await;
+    let (mut c, os, state) = waiting_otp(&gw, Tuning::default()).await;
+    assert_eq!(state, json!({"v": 2, "type": "event", "event": "state", "state": "waiting-otp", "profile_id": PROFILE_ID, "prompt": OTP_PROMPT}));
+    let login = gw.requests().into_iter().find(|r| r.text("RequestHeader:type") == Some("UserPass")).expect("no login request");
+    assert_eq!(login.text("RequestData:selectedLoginOption"), Some(PASSWORD_OPTION));
+
+    assert_eq!(answer(&mut c, &format!(" {} ", EMAIL_OTP)).await["ok"], true);
+    let mut frames = Vec::new();
+    let connected = loop {
+        let v = c.recv().await.expect("server closed the connection");
+        frames.push(v.clone());
+        if v["state"] == "connected" {
+            break v;
+        }
+        assert_ne!(v["state"], "disconnected", "{}", v);
+    };
+    assert!(frames.iter().any(|f| f["state"] == "connecting"), "the OTP did not move the session back to connecting");
+    assert_eq!(connected["ip"], ASSIGNED_IP.to_string());
+    assert!(!os.calls().is_empty());
+    // Senha e OTP nunca saem em evento nem em log.
+    let seen = frames.iter().map(Value::to_string).collect::<String>();
+    for secret in [CP_PASSWORD, EMAIL_OTP] {
+        assert!(!seen.contains(secret), "{} leaked: {}", secret, seen);
+    }
+}
+
+#[tokio::test]
+async fn wrong_password_is_login_failed_without_asking_for_an_otp() {
+    let gw = FakeCheckpoint::start(password_options()).await;
+    let (path, os) = start(&gw, None).await;
+    let mut c = client(&path).await;
+    let state = next_state_after(&mut c, password_connect_cmd(gw.password_profile(), "wrong")).await;
+    assert_eq!(state["state"], "disconnected", "{}", state);
+    assert!(state["reason"].as_str().unwrap().contains("Wrong user name or password"), "{}", state);
+    assert_eq!(state["cause"], "login-failed", "{}", state);
+    assert!(os.calls().is_empty());
+}
+
+#[tokio::test]
+async fn wrong_otp_is_login_failed() {
+    let gw = FakeCheckpoint::start(password_options()).await;
+    let (mut c, os, state) = waiting_otp(&gw, Tuning::default()).await;
+    assert_eq!(state["state"], "waiting-otp", "{}", state);
+    assert_eq!(answer(&mut c, "000000").await["ok"], true);
+    let state = loop {
+        let v = next_state(&mut c).await;
+        if v["state"] != "connecting" {
+            break v;
+        }
+    };
+    assert_eq!(state["state"], "disconnected", "{}", state);
+    assert_eq!(state["cause"], "login-failed", "{}", state);
+    assert!(os.calls().is_empty());
+}
+
+#[tokio::test]
+async fn otp_without_a_login_waiting_for_one_is_refused() {
+    let gw = FakeCheckpoint::start(password_options()).await;
+    let (path, _os) = start(&gw, None).await;
+    let mut c = client(&path).await;
+    let resp = answer(&mut c, EMAIL_OTP).await;
+    assert_eq!(resp["ok"], false);
+    assert!(resp["error"].as_str().unwrap().contains("No login is waiting for an OTP"), "{}", resp);
+}
+
+#[tokio::test]
+async fn invalid_otp_is_refused_and_the_login_keeps_waiting() {
+    let gw = FakeCheckpoint::start(password_options()).await;
+    let (mut c, _os, state) = waiting_otp(&gw, Tuning::default()).await;
+    assert_eq!(state["state"], "waiting-otp", "{}", state);
+    for bad in ["", "   ", "12\n34", "código", &"1".repeat(257)] {
+        let resp = answer(&mut c, bad).await;
+        assert_eq!(resp["ok"], false, "{bad:?}");
+        assert_eq!(resp["error"], "Invalid OTP", "{bad:?}");
+    }
+    assert_eq!(answer(&mut c, EMAIL_OTP).await["ok"], true);
+    loop {
+        let v = next_state(&mut c).await;
+        assert_ne!(v["state"], "disconnected", "{}", v);
+        if v["state"] == "connected" {
+            break;
+        }
+    }
+}
+
+#[tokio::test]
+async fn cancel_while_waiting_for_the_otp_ends_the_login() {
+    let gw = FakeCheckpoint::start(password_options()).await;
+    let (mut c, os, _state) = waiting_otp(&gw, Tuning::default()).await;
+    c.send(json!({"v": 2, "cmd": "cancel"})).await;
+    assert_eq!(c.recv_skipping_logs().await["ok"], true);
+    assert_eq!(next_state(&mut c).await, json!({"v": 2, "type": "event", "event": "state", "state": "disconnected"}));
+    assert!(!answer(&mut c, EMAIL_OTP).await["ok"].as_bool().unwrap());
+    assert!(os.calls().is_empty());
+}
+
+#[tokio::test]
+async fn otp_wait_times_out_with_a_clear_reason() {
+    let gw = FakeCheckpoint::start(password_options()).await;
+    let (mut c, os, _state) = waiting_otp(&gw, Tuning { login_timeout: Some(Duration::from_millis(300)), ..Default::default() }).await;
+    let state = next_state(&mut c).await;
+    assert_eq!(state["state"], "disconnected");
+    assert!(state["reason"].as_str().unwrap().contains("No OTP was entered within 0.3 s"), "{}", state);
+    assert!(state.get("cause").is_none(), "{}", state);
+    assert!(os.calls().is_empty());
+}
+
+#[tokio::test]
+async fn several_password_options_without_realm_list_the_ids() {
+    let gw = FakeCheckpoint::start(password_options()).await;
+    let (path, _os) = start(&gw, None).await;
+    let mut c = client(&path).await;
+    let mut profile = gw.password_profile();
+    profile["realm"] = Value::Null;
+    let state = next_state_after(&mut c, password_connect_cmd(profile, CP_PASSWORD)).await;
+    let reason = state["reason"].as_str().unwrap();
+    assert!(reason.contains(&format!("several password logins; set the login option to one of: vpn_Corp_Pass, {}", PASSWORD_OPTION)), "{}", reason);
+    assert!(gw.requests().iter().all(|r| r.text("RequestHeader:type") == Some("ClientHello")), "the login started");
+}
+
+#[tokio::test]
+async fn password_profile_on_an_idp_login_option_fails() {
+    let gw = FakeCheckpoint::start(password_options()).await;
+    let (path, _os) = start(&gw, None).await;
+    let mut c = client(&path).await;
+    let mut profile = gw.password_profile();
+    profile["realm"] = json!(LOGIN_OPTION);
+    let state = next_state_after(&mut c, password_connect_cmd(profile, CP_PASSWORD)).await;
+    assert!(state["reason"].as_str().unwrap().contains(&format!("{} is not a password login", LOGIN_OPTION)), "{}", state);
 }
 
 // ---- Recusas do login e listener ----
 
 /// Manda o `connect` e devolve o primeiro estado que não seja `connecting`.
 async fn next_state_after_connect(c: &mut Client, profile: Value) -> Value {
-    c.send(connect_cmd(profile)).await;
+    next_state_after(c, connect_cmd(profile)).await
+}
+
+/// Manda `cmd` e devolve o primeiro estado que não seja `connecting`.
+async fn next_state_after(c: &mut Client, cmd: Value) -> Value {
+    c.send(cmd).await;
     loop {
         let v = c.recv_skipping_logs().await;
         if v["event"] == "state" && v["state"] != "connecting" {

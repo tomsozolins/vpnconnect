@@ -28,6 +28,7 @@ export interface ConnectionStatus {
     | "Connecting"
     | "WaitingSaml"
     | "WaitingPush"
+    | "WaitingOtp"
     | "Connected"
     | "Disconnecting"
     | "Error";

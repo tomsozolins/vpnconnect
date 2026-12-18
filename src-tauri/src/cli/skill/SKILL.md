@@ -29,8 +29,8 @@ The Helper answers only root and the user logged in at the Mac's console. Over S
 
 Ask the human, then wait. Never guess or work around these:
 
-- SAML login, and every Check Point login: the human signs in on the gateway or identity provider page in the browser.
-- OTP: the human reads the code from their authenticator; codes are single-use and short-lived.
+- SAML login, Fortinet or Check Point: the human signs in on the gateway or identity provider page in the browser.
+- OTP: the human reads the code from their authenticator, or from the e-mail the gateway sends during a Check Point password login; codes are single-use and short-lived.
 - FortiToken push: the human approves on the phone.
 - Trusting a certificate (`profile trust`, `--auto-trust`): the human decides after checking the digest.
 - The administrator password of the Helper install: typed by the human in the macOS dialog.
@@ -43,17 +43,19 @@ Ask the human, then wait. Never guess or work around these:
 vpnconnect connect <profile> --json
 vpnconnect connect <profile> --otp <code> --json
 vpnconnect connect <profile> --no-browser --timeout 300
+vpnconnect otp <code> --json
 ```
 
 `<profile>` is an id or an exact name (see Profiles). `connect` blocks until the session is up (exit 0, prints the status) or has failed (exit 1 or 255 with an error code). The default `--timeout` is 120 s; at the limit it cancels the pending login and exits `TIMEOUT`.
 
 1. Run `vpnconnect status --json` first. A session already active, whoever started it, is not yours to replace: `connect` refuses with `SESSION_ACTIVE`. If it is the Profile you need, use it; otherwise tell the human.
 2. A password Profile needs `has_password: true` (`profile show`). The CLI reads the password from the Keychain without a prompt. Without it, `CREDENTIALS_MISSING`: ask the human for the password and save it (see Profiles).
-3. An OTP Profile (`otp_required: true`) needs `--otp <code>`. Ask the human for a fresh code just before you run the command. Without it, `OTP_REQUIRED`. A Check Point Profile takes no OTP: `--otp` on it is refused with `INVALID_ARGUMENT`.
-4. A SAML or Check Point Profile prints the login URL on stderr and opens the default browser. With `--no-browser` it only prints. A FortiToken push prints on stderr that it waits for the phone. Run `connect` in the background, read stderr, tell the human what to do (show the URL, ask for the approval) and wait for the exit.
-5. On `CERT_UNTRUSTED` the error carries `cert_digest`. Show the human the digest and the command `vpnconnect profile trust <profile> <digest>`, then stop. The human verifies the certificate and runs it. Run it yourself only when the human, having seen this digest, tells you to.
-6. `HELPER_NOT_INSTALLED` and `HELPER_OUTDATED` mean the Helper needs `vpnconnect helper install`; tell the human (see Helper).
-7. If the session comes up in full tunnel, `connect` still exits 0 and prints a warning on stderr. Tell the human (see Full tunnel).
+3. An OTP Profile (`otp_required: true`) needs `--otp <code>`. Ask the human for a fresh code just before you run the command. Without it, `OTP_REQUIRED`. A Check Point Profile takes no `--otp` (refused with `INVALID_ARGUMENT`): its gateway asks for the OTP during the login, see step 5.
+4. A SAML Profile, Fortinet or Check Point, prints the login URL on stderr and opens the default browser. With `--no-browser` it only prints. A FortiToken push prints on stderr that it waits for the phone. Run `connect` in the background, read stderr, tell the human what to do (show the URL, ask for the approval) and wait for the exit.
+5. A Check Point password Profile may stop in `waiting-otp`: the gateway accepted the password and asks for an OTP, often a code it sends by e-mail. `connect` prints the gateway's prompt on stderr and keeps waiting. Show the prompt to the human, ask for the code, then send it with `vpnconnect otp <code>` while `connect` still runs; `connect` then finishes by itself. The e-mail can be slow: give `connect` a longer `--timeout`. `NO_OTP_PENDING` means no login is waiting for a code (it ended or never asked). A wrong code ends the login with `LOGIN_FAILED`.
+6. On `CERT_UNTRUSTED` the error carries `cert_digest`. Show the human the digest and the command `vpnconnect profile trust <profile> <digest>`, then stop. The human verifies the certificate and runs it. Run it yourself only when the human, having seen this digest, tells you to.
+7. `HELPER_NOT_INSTALLED` and `HELPER_OUTDATED` mean the Helper needs `vpnconnect helper install`; tell the human (see Helper).
+8. If the session comes up in full tunnel, `connect` still exits 0 and prints a warning on stderr. Tell the human (see Full tunnel).
 
 Ctrl-C or SIGINT during `connect` cancels the pending login and exits 130. After a successful `connect` there is nothing to keep running.
 
@@ -63,14 +65,14 @@ Ctrl-C or SIGINT during `connect` cancels the pending login and exits 130. After
 vpnconnect status --json
 ```
 
-Prints the Helper's state as-is plus `profile` (`{"id","name"}`, or `null` without a session; `name` is `null` if the Profile no longer exists here). `state` is `disconnected`, `connecting`, `waiting-saml` (with `url`), `waiting-push` or `connected`. A connected session has `ip`, `since`, `expires_at`, `dns_servers`, `dns_suffixes` and `full_tunnel`. After a drop, `disconnected` carries `reason` and `cause` (`tunnel-dropped`, `expired`); a login the gateway refused also ends in `disconnected` with `reason` and `cause` `login-failed`.
+Prints the Helper's state as-is plus `profile` (`{"id","name"}`, or `null` without a session; `name` is `null` if the Profile no longer exists here). `state` is `disconnected`, `connecting`, `waiting-saml` (with `url`), `waiting-push`, `waiting-otp` (with the gateway's `prompt`) or `connected`. A connected session has `ip`, `since`, `expires_at`, `dns_servers`, `dns_suffixes` and `full_tunnel`. After a drop, `disconnected` carries `reason` and `cause` (`tunnel-dropped`, `expired`); a login the gateway refused also ends in `disconnected` with `reason` and `cause` `login-failed`.
 
 When an internal host is unreachable, read `status` before anything else:
 
 - `connected`: the VPN is up; the problem is the host, the route or the DNS, so say so.
 - `connected` with `full_tunnel: true` and public sites or names failing too: the gateway sends all traffic through the VPN and may block the internet or public DNS. See Full tunnel.
 - `disconnected`: report `reason` and `cause`, then ask the human whether to connect.
-- `waiting-saml` or `waiting-push`: a login is pending and needs the human.
+- `waiting-saml`, `waiting-push` or `waiting-otp`: a login is pending and needs the human.
 - `HELPER_NOT_INSTALLED`, `HELPER_OUTDATED` or `HELPER_UNAVAILABLE`: run `vpnconnect helper status` (see Helper).
 
 `vpnconnect disconnect` ends the session or cancels a pending login, whoever started it, and exits 0 when there is none. Run it only when the human asks you to disconnect, or to cancel a login your own `connect` started.
@@ -106,6 +108,7 @@ vpnconnect profile ls --json
 vpnconnect profile show <profile> --json
 vpnconnect profile add --name <name> --host <host> --auth password --username <user> --dns-domain corp.example.com
 vpnconnect profile add --engine checkpoint --name <name> --host <host> --realm <login-option>
+vpnconnect profile add --engine checkpoint --name <name> --host <host> --auth password --username <user> --realm <login-option>
 vpnconnect profile edit <profile> --port 443
 vpnconnect profile edit <profile> --route 10.0.0.0/8 --route 172.16.0.0/12
 vpnconnect profile rm <profile>
@@ -118,7 +121,7 @@ vpnconnect profile untrust <profile> <sha256>
 - Target a Profile by id or exact name. A partial or ambiguous name is refused (`PROFILE_NOT_FOUND`, `PROFILE_AMBIGUOUS`); take the id from `profile ls`.
 - `profile add` and `profile edit` take the same flags, and `edit` changes only the flags passed. `--dns-domain` repeats and replaces the whole list; `--clear-dns-domains` empties it. `--route` and `--clear-routes` work the same way for the networks (see Full tunnel).
 - `--engine fortinet|checkpoint` is a `profile add` flag only: the engine is chosen at creation and `profile edit` cannot change it. Fortinet is the default. Ask the human which one the gateway is; there is no detection.
-- A Check Point Profile always signs in through the identity provider, in the browser, with port 443 as the default. `--auth` is optional and only takes `saml`; `--username`, `--otp-required`, `--auth password` and `profile set-password` are refused with `INVALID_ARGUMENT`, on `add` and on `edit`. `--realm` holds the login option id (the gateway's id for its identity provider login); leave it out when the gateway offers a single option, and ask the human for the id when `connect` fails because the gateway offers several. No command lists the options.
+- A Check Point Profile has port 443 and `--auth saml` as defaults. With `saml` it signs in through the identity provider, in the browser, without user name or password (`profile set-password` on it is refused with `INVALID_ARGUMENT`). With `--auth password` it takes `--username` and a saved password, like a Fortinet one, and the gateway may ask for an OTP during the login (see Connect). `--otp-required` is refused with `INVALID_ARGUMENT` on any Check Point Profile, on `add` and on `edit`. Which method the gateway uses is the human's answer, not a guess. `--realm` holds the login option id (the gateway's id for its identity provider or password login); leave it out when the gateway offers a single option of the Profile's method, and ask the human for the id when `connect` fails because the gateway offers several (the error lists them). No command lists the options.
 - A Check Point gateway announces DNS suffixes, and only names under them go to the VPN DNS. If the internal names fall outside those suffixes (an internal host does not resolve although `status` is `connected`), the Profile needs `--dns-domain` for each domain: `profile edit <profile> --dns-domain corp.example.com`. The Profile list replaces the gateway's, so include every domain you still need. Ask the human which domains; do not guess them.
 - The password goes in through stdin only, never as an argument: `printf '%s' "$PW" | vpnconnect profile set-password <profile> --password-stdin`. Read `$PW` from the human or a secret store into the pipe, not into a file. `profile show` reports `has_password`; no command prints the password.
 - `profile rm` asks nothing and deletes the saved password too. Run it only when the human asks, naming the Profile.
@@ -167,13 +170,14 @@ Without `--json`, stdout is for people. With `--json`, stdout carries only JSON,
 | `CREDENTIALS_MISSING` | 1 | No saved password; ask the human, then `profile set-password` |
 | `SESSION_ACTIVE` | 1 | A session is already up; keep it (see Connect) |
 | `CERT_UNTRUSTED` | 1 | The gateway certificate is unknown; show `cert_digest` to the human |
+| `NO_OTP_PENDING` | 1 | `otp` found no login waiting for an OTP; check `status`, do not loop |
 | `LOGIN_FAILED` | 1 | The gateway rejected the login (password, OTP, push or the browser login, SAML/IdP); ask the human, do not loop |
 | `CONNECT_FAILED` | 1 | The session failed after login; report the message |
 | `CONNECT_CANCELLED` | 1 | The login ended before the session came up; ask whether to retry |
 | `TIMEOUT` | 1 | No session within `--timeout`; the login was cancelled. Ask the human, retry once |
 | `HELPER_INSTALL_CANCELLED` | 1 | The human closed the administrator dialog; do not retry |
 | `HELPER_INSTALL_FAILED` | 1 | The install failed; report the message |
-| `INVALID_ARGUMENT` | 255 | An unknown or missing flag, a bad value or flag combination (`--username`, `--otp-required`, `--auth password`, `--otp` or `set-password` on a Check Point Profile); read `--help` of the command |
+| `INVALID_ARGUMENT` | 255 | An unknown or missing flag, a bad value or flag combination (`--otp-required` or `--otp` on a Check Point Profile, `set-password` on a Check Point SAML Profile, an OTP with control or non-ASCII characters); read `--help` of the command |
 | `CLI_ERROR` | 255 | An unexpected CLI failure (IO, closed output); report the message |
 | `HELPER_UNAVAILABLE` | 255 | The Helper does not answer; `helper status`, then the human |
 | `HELPER_UNAUTHORIZED` | 255 | Not the console user, as over SSH; report and stop |

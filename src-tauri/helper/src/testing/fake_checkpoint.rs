@@ -1,6 +1,6 @@
 //! Gateway Check Point falso em loopback, sobre o apoio comum de `fake_server`. Implementa o canal
-//! de controle (`POST /clients/`: informações do servidor, início do login pelo IdP, resposta do
-//! desafio, `ClientSettings` com as faixas de rede e signout) e o lado servidor do túnel SSL
+//! de controle (`POST /clients/`: informações do servidor, início do login pelo IdP ou por senha,
+//! resposta do desafio (código do IdP ou OTP por e-mail), `ClientSettings` com as faixas de rede e signout) e o lado servidor do túnel SSL
 //! (`client_hello`, `hello_reply`, quadros de dados, keepalive e `disconnect`). Como o gateway de
 //! validação, responde 699 ao `Signout` de uma sessão cujo túnel já foi aberto; o `Signout` só é
 //! atendido depois que o túnel fechou, para a ordem `disconnect` → `Signout` ser determinística. As respostas são texto escrito à mão a partir de `docs/checkpoint-protocol.md`;
@@ -27,6 +27,13 @@ pub const LOGIN_OPTION: &str = "vpn_Corp_SSO";
 pub const IDP_URL: &str = "https://idp.example/sso/start?gw=corp&relay=7779";
 /// Código que o navegador entrega no listener e que a resposta do desafio precisa levar.
 pub const IDP_CODE: &str = "c0de-Idp_42.Zx9~a";
+/// Opção de login por senha, usuário e senha que o `UserPass` dela precisa levar.
+pub const PASSWORD_OPTION: &str = "vpn_Standard";
+pub const USERNAME: &str = "60616440197";
+pub const CP_PASSWORD: &str = "Pa55 w%rd";
+/// Pedido do OTP que o gateway manda (ofuscado) depois da senha, e o OTP que ele espera.
+pub const OTP_PROMPT: &str = "Please enter the verification code sent to your email";
+pub const EMAIL_OTP: &str = "482913";
 const AUTH_SESSION: &str = "auth-0042";
 const SESSION_ID: &str = "5e55-0001";
 /// Chave da sessão que o login entrega (ofuscada) e que o `client_hello` precisa apresentar.
@@ -90,6 +97,8 @@ struct Shared {
     tunnel_live: AtomicBool,
     /// Pedidos do canal de controle e `disconnect` do cliente pelo túnel, na ordem em que chegaram.
     requests: Mutex<Vec<Sexp>>,
+    /// O que o `MultiChallange` precisa levar: o código do IdP ou, depois da senha, o OTP.
+    expected_input: Mutex<&'static str>,
     from_client: mpsc::UnboundedSender<Vec<u8>>,
     to_client: Mutex<Option<mpsc::UnboundedReceiver<Vec<u8>>>>,
 }
@@ -123,6 +132,7 @@ impl FakeCheckpoint {
             tunnel_opened: AtomicBool::new(false),
             tunnel_live: AtomicBool::new(false),
             requests: Mutex::new(Vec::new()),
+            expected_input: Mutex::new(IDP_CODE),
             from_client: from_tx,
             to_client: Mutex::new(Some(to_rx)),
         });
@@ -152,6 +162,15 @@ impl FakeCheckpoint {
             "trusted_certs": [self.digest],
             "ignore_cert_errors": false,
         })
+    }
+
+    /// O Profile Check Point por senha, na opção `PASSWORD_OPTION`, com o usuário que o gateway aceita.
+    pub fn password_profile(&self) -> Value {
+        let mut profile = self.profile();
+        profile["auth"] = json!("password");
+        profile["username"] = json!(USERNAME);
+        profile["realm"] = json!(PASSWORD_OPTION);
+        profile
     }
 
     pub fn logouts(&self) -> usize {
@@ -238,11 +257,23 @@ async fn handle<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(mut stream: 
             RETURN_OK,
             &format!("\t\t:authn_status (continue)\n\t\t:session_id ({})\n\t\t:prompt ({})", AUTH_SESSION, sexp::obfuscate(IDP_URL.as_bytes())),
         ),
+        "UserPass" if body.text("RequestData:selectedLoginOption") == Some(PASSWORD_OPTION) => {
+            let field = |k: &str| body.text(&format!("RequestData:{}", k)).and_then(|v| sexp::deobfuscate(v).ok());
+            if field("username").as_deref() == Some(USERNAME.as_bytes()) && field("password").as_deref() == Some(CP_PASSWORD.as_bytes()) {
+                *shared.expected_input.lock().unwrap() = EMAIL_OTP;
+                let data = format!("\t\t:authn_status (continue)\n\t\t:session_id ({})\n\t\t:prompt ({})", AUTH_SESSION, sexp::obfuscate(OTP_PROMPT.as_bytes()));
+                response("UserPass", "", RETURN_OK, &data)
+            } else {
+                let data = format!("\t\t:authn_status (done)\n\t\t:is_authenticated (false)\n\t\t:error_message ({})", sexp::obfuscate(b"Wrong user name or password"));
+                response("UserPass", "", RETURN_OK, &data)
+            }
+        }
         "MultiChallange" => {
             let code = body.text("RequestData:user_input").and_then(|v| sexp::deobfuscate(v).ok());
+            let expected = *shared.expected_input.lock().unwrap();
             let ok = body.text("RequestHeader:session_id") == Some(AUTH_SESSION)
                 && body.text("RequestData:auth_session_id") == Some(AUTH_SESSION)
-                && code.as_deref() == Some(IDP_CODE.as_bytes());
+                && code.as_deref() == Some(expected.as_bytes());
             let data = if ok {
                 format!(
                     "\t\t:authn_status (done)\n\t\t:is_authenticated (true)\n\t\t:active_key ({})\n\t\t:session_id ({})\n\t\t:active_key_timeout ({})",

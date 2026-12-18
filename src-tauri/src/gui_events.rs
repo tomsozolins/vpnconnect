@@ -23,7 +23,8 @@ fn apply_state(manager: &Mutex<VpnManager>, state: &ConnectionState) {
 }
 
 /// Evento do Tauri que uma transição de estado pede além do próprio estado: `saml-url` na
-/// transição `connecting` -> `waiting-saml` e `cert-warning` na `connecting` -> erro por
+/// transição `connecting` -> `waiting-saml`, `gateway-otp` na `connecting` -> `waiting-otp` e
+/// `cert-warning` na `connecting` -> erro por
 /// certificado não confiável. `connecting` guarda o Profile da tentativa em curso, então o
 /// estado inicial repetido de uma reconexão do canal não reabre a aba nem o diálogo.
 fn transition(connecting: &mut Option<String>, state: &ConnectionState, cert_digest: Option<&str>) -> Option<(&'static str, Value)> {
@@ -35,6 +36,8 @@ fn transition(connecting: &mut Option<String>, state: &ConnectionState, cert_dig
     match (state, cert_digest) {
         // O front abre a URL no navegador padrão e mostra o diálogo "Trust & Reconnect".
         (ConnectionState::WaitingSaml { url, .. }, _) => Some(("saml-url", json!({"url": url}))),
+        // O diálogo do OTP fica na janela; ela aparece mesmo se o connect saiu da tray.
+        (ConnectionState::WaitingOtp { .. }, _) => Some(("gateway-otp", json!({"profile_id": profile_id}))),
         (ConnectionState::Error { .. }, Some(digest)) => Some(("cert-warning", json!({"digest": digest, "profile_id": profile_id}))),
         _ => None,
     }
@@ -132,6 +135,10 @@ pub fn start(app: AppHandle) {
             match incoming {
                 Incoming::State { state, cert_digest, cause } => {
                     if let Some((event, payload)) = transition(&mut connecting, &state, cert_digest.as_deref()) {
+                        if event == "gateway-otp" {
+                            let handle = app.clone();
+                            let _ = app.run_on_main_thread(move || crate::show_main_window(&handle));
+                        }
                         let _ = app.emit(event, payload);
                     }
                     // Desktop não tem botão de ação na notificação: reconectar é o Connect da janela e da tray.
@@ -274,6 +281,10 @@ mod tests {
         assert!(transition(&mut pending, &waiting, None).is_none());
         transition(&mut pending, &connecting("p1"), None);
         assert_eq!(transition(&mut pending, &waiting, None), Some(("saml-url", json!({"url": "https://vpn/x"}))));
+        let otp = ConnectionState::WaitingOtp { profile_id: "p1".into(), prompt: "Code?".into() };
+        assert!(transition(&mut pending, &otp, None).is_none());
+        transition(&mut pending, &connecting("p1"), None);
+        assert_eq!(transition(&mut pending, &otp, None), Some(("gateway-otp", json!({"profile_id": "p1"}))));
         assert!(transition(&mut pending, &waiting, None).is_none());
     }
 

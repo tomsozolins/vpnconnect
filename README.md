@@ -50,14 +50,15 @@ Upgrading from 0.3.x or earlier? Reinstall the Helper once, when the app asks fo
 
 ## Check Point
 
-The Check Point engine speaks the SSL tunnel of the gateway and signs in through the identity provider (IdP), in the browser. It covers:
+The Check Point engine speaks the SSL tunnel of the gateway and signs in through the identity provider (IdP), in the browser, or with a user name and password. It covers:
 
 - SSL tunnel with the IdP login in the browser
+- Password login, with the one-time code the gateway asks for during the login (for example, sent by e-mail): the app asks for it, and on the CLI `vpnconnect otp <code>` sends it
 - Split routes from the gateway network ranges
 - Split DNS, keepalive, session expiry (with a warning before it) and network change handling
 - A Profile with a fixed engine, and `vpnconnect profile add --engine checkpoint` on the CLI
 
-Not supported: IPsec/IKEv2, password, certificate and OTP login, the Mobile Access portal, posture checks and full tunnel.
+Not supported: IPsec/IKEv2, certificate login, the Mobile Access portal, posture checks and full tunnel.
 
 If the internal names live outside the DNS suffixes the gateway announces, set the Profile DNS domains (`--dns-domain` on the CLI): that list replaces the gateway's.
 
