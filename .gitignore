@@ -6,3 +6,13 @@ target
 docs/superpowers/
 docs/plans/
 docs/specs/
+
+# Dev shell (direnv, project caches)
+.direnv/
+.env
+.cargo-home/
+.npm-cache/
+
+# Nix build artifacts
+/result
+/result-*
