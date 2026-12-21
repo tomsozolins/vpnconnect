@@ -41,5 +41,5 @@ Build by the exact commit, so that the store path is the same as the one home-ma
 
 | PR | Patch | Upstream | Drop it when |
 |---|---|---|---|
-| (this PR) | Nix flake, `.envrc`, `.gitignore` entries, this file | - | never (fork setup) |
-| (this PR) | GitHub Actions workflows removed: the fork builds and tests only locally | - | never (fork setup) |
+| https://github.com/tomsozolins/vpnconnect/pull/1 | Nix flake, `.envrc`, `.gitignore` entries, this file | - | never (fork setup) |
+| https://github.com/tomsozolins/vpnconnect/pull/1 | GitHub Actions workflows removed: the fork builds and tests only locally | - | never (fork setup) |
