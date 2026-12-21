@@ -21,8 +21,8 @@
         tauriConf = lib.importJSON ./src-tauri/tauri.conf.json;
         version = "${tauriConf.version}-unstable-${builtins.substring 0 8 self.lastModifiedDate}";
 
-        # TODO: Cargo 1.100 breaks tauri-build 2.5.6 (upstream .github/workflows/release.yml).
-        # Before a nixpkgs update brings Cargo 1.100 or later, update tauri-build or pin Rust 1.99.
+        # TODO: The Cargo 1.100 build layout breaks tauri-build 2.5.6 ("Is a directory").
+        # Before a flake.lock update brings Cargo 1.100 or later, update tauri-build or pin Rust 1.99.
         vpnconnect = pkgs.rustPlatform.buildRustPackage {
           pname = "vpnconnect";
           inherit version;
