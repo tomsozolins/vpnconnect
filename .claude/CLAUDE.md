@@ -35,7 +35,6 @@ Build by the exact commit, so that the store path is the same as the one home-ma
 - When a change touches `package-lock.json`, update the `fetchNpmDeps` hash in `flake.nix`.
 - When a change touches `src-tauri/Cargo.lock`, update `cargoHash` in `flake.nix`.
 - To get a new hash, set it to `lib.fakeHash`, run `nix build`, and copy the `got:` value.
-- Before you update `flake.lock`, read the Cargo TODO in `flake.nix`.
 
 ## Patches
 
@@ -43,3 +42,4 @@ Build by the exact commit, so that the store path is the same as the one home-ma
 |---|---|---|---|
 | https://github.com/tomsozolins/vpnconnect/pull/1 | Nix flake, `.envrc`, `.gitignore` entries, this file | - | never (fork setup) |
 | https://github.com/tomsozolins/vpnconnect/pull/1 | GitHub Actions workflows removed: the fork builds and tests only locally | - | never (fork setup) |
+| (this PR) | Tauri update (tauri 2.13.1, tauri-build 2.8.1, plugins, npm `@tauri-apps/*` 2.13) and the tray move to `icon_templated`; tauri-build 2.5.6 copies resources into `target/<profile>/build/` with the Cargo 1.100 build layout | - | upstream has these or newer Tauri versions: take the upstream `Cargo.toml`, `Cargo.lock`, `package.json`, `package-lock.json` and `tray.rs`, then update the hashes in `flake.nix` |

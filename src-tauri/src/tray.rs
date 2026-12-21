@@ -19,8 +19,7 @@ pub fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
     let menu = build_tray_menu(app.handle())?;
 
     TrayIconBuilder::with_id("main")
-        .icon(Image::from_bytes(TRAY_ICON_DISCONNECTED)?)
-        .icon_as_template(true)
+        .icon_templated(Image::from_bytes(TRAY_ICON_DISCONNECTED)?)
         .menu(&menu)
         .on_menu_event(handle_menu_event)
         // O macOS não avisa que o menu vai abrir (o Click é proxied pelo event loop, que não roda
@@ -68,9 +67,7 @@ pub fn update_tray_icon(app: &AppHandle, state: &ConnectionState) {
     };
     if let Some(tray) = app.tray_by_id("main") {
         if let Ok(icon) = Image::from_bytes(icon_bytes) {
-            let _ = tray.set_icon(Some(icon));
-            // Re-apply template flag — set_icon() resets it on macOS
-            let _ = tray.set_icon_as_template(true);
+            let _ = tray.set_icon_templated(Some(icon));
         }
     }
 }
