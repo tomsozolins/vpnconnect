@@ -21,8 +21,6 @@
         tauriConf = lib.importJSON ./src-tauri/tauri.conf.json;
         version = "${tauriConf.version}-unstable-${builtins.substring 0 8 self.lastModifiedDate}";
 
-        # TODO: The Cargo 1.100 build layout breaks tauri-build 2.5.6 ("Is a directory").
-        # Before a flake.lock update brings Cargo 1.100 or later, update tauri-build or pin Rust 1.99.
         vpnconnect = pkgs.rustPlatform.buildRustPackage {
           pname = "vpnconnect";
           inherit version;
@@ -30,12 +28,12 @@
 
           cargoRoot = "src-tauri";
           buildAndTestSubdir = "src-tauri";
-          cargoHash = "sha256-6qKjdhdatKTsPp7Cuwao6r+Zie11DXfQSDo067HDlHc=";
+          cargoHash = "sha256-qunV6LBSTjPGZqhdc8XJQpvWkKdcLKouolyNAfoiSso=";
 
           npmDeps = pkgs.fetchNpmDeps {
             name = "vpnconnect-npm-deps";
             src = self;
-            hash = "sha256-X1+f8RJ8wo/T/sFVOmr+mVrZxgZ9JZoTKfmV+o8/gsw=";
+            hash = "sha256-oCy+lolPQnkzu4Z97JcI4TWhgZfo+Gd2MYiZS921qVI=";
           };
 
           nativeBuildInputs = [
