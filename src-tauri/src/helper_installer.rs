@@ -1,5 +1,5 @@
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::helper_client;
@@ -178,8 +178,21 @@ fn osascript_error(stderr: &str, cancelled: &str, failed: &str) -> AdminError {
     }
 }
 
-/// Instala o Helper com osascript (uma senha de admin) a partir dos `resource_dir` do bundle do app.
-pub fn install(resource_dir: &Path) -> Result<(), AdminError> {
+/// Os resources do bundle, onde o app guarda o Helper: `Contents/Resources`, ao lado de `Contents/MacOS`.
+/// Canonicaliza o executável antes: aberto pelo symlink `vpnconnect` do PATH (o cask do Homebrew cria um),
+/// o caminho do symlink não serve de base, e o `resource_dir()` do Tauri recusa o executável (#68).
+fn bundle_resource_dir(exe: &Path) -> std::io::Result<PathBuf> {
+    let exe = exe.canonicalize()?;
+    let dir = exe.parent().ok_or_else(|| std::io::Error::other("executable has no parent dir"))?;
+    Ok(dir.join("../Resources"))
+}
+
+/// Instala o Helper com osascript (uma senha de admin) a partir dos resources do bundle do app.
+/// GUI e CLI chamam igual: os dois são o mesmo executável.
+pub fn install() -> Result<(), AdminError> {
+    let resource_dir = std::env::current_exe()
+        .and_then(|exe| bundle_resource_dir(&exe))
+        .map_err(|e| AdminError::Failed(format!("Could not find the app bundle: {e}")))?;
     let bundled_helper = resource_dir.join("vpnconnect-helper");
 
     if !bundled_helper.exists() {
@@ -299,6 +312,24 @@ mod tests {
         let script = script.strip_suffix(" with administrator privileges").unwrap();
         let out = std::process::Command::new("osascript").args(["-e", script]).output().unwrap();
         assert!(!out.status.success());
+    }
+
+    #[test]
+    fn bundle_resources_resolve_through_the_path_symlink() {
+        let root = std::env::temp_dir().join(format!("vpnconnect-bundle-{}", std::process::id()));
+        let macos = root.join("VPN Connect.app/Contents/MacOS");
+        let resources = root.join("VPN Connect.app/Contents/Resources");
+        std::fs::create_dir_all(&macos).unwrap();
+        std::fs::create_dir_all(&resources).unwrap();
+        std::fs::write(macos.join("vpnconnect"), b"").unwrap();
+        std::fs::write(resources.join("vpnconnect-helper"), b"").unwrap();
+        let link = root.join("vpnconnect");
+        std::os::unix::fs::symlink(macos.join("vpnconnect"), &link).unwrap();
+
+        let dir = bundle_resource_dir(&link).unwrap();
+        let found = dir.join("vpnconnect-helper").exists();
+        std::fs::remove_dir_all(&root).unwrap();
+        assert!(found, "{dir:?}");
     }
 
     #[test]
