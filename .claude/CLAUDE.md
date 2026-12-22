@@ -9,7 +9,9 @@ The root `CLAUDE.md` and `AGENTS.md` are upstream files. Put fork notes here.
 - Open PRs only in tomsozolins/vpnconnect, never in walcew/vpnconnect.
   `gh pr create` in a fork targets the parent repo by default, so always pass
   `--repo tomsozolins/vpnconnect --base main`.
-- The `upstream` remote is walcew/vpnconnect. Upstream sync: merge upstream `main` into fork `main`.
+- The `upstream` remote is walcew/vpnconnect. Upstream sync: on a branch, merge upstream `main` into fork `main`,
+  open a PR, and merge it with a merge commit, not a squash. A squash drops the upstream commits from the
+  history, so the next sync conflicts.
 - A new patch: open its PR and add its row here in the same PR.
 - Stacked PRs: merge only the PR that targets `main`. Then rebase the next PR onto `main`
   and retarget it to `main` before it merges, or its patch never reaches `main`.
