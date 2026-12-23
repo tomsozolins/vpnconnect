@@ -35,8 +35,21 @@ pub enum LoginError {
     /// Fortinet: usuário ou senha, OTP, push negado ou expirado, desafio de token incompleto e
     /// SAML sem cookie de sessão.
     Refused(String),
-    /// Qualquer outra falha. No Fortinet: rede, TLS, OTP exigido e não informado e o resto
-    /// do SAML (porta local ocupada, prazo do navegador).
+    /// Qualquer outra falha. No Fortinet: rede, TLS e o resto do SAML (porta local ocupada, prazo
+    /// do navegador).
+    Failed(String),
+    /// O gateway exige um OTP que as credenciais não trazem e não oferece push (Fortinet): só o
+    /// usuário resolve, e a Reconexão automática desiste em vez de tentar de novo.
+    NeedsOtp(String),
+}
+
+/// Por que a abertura do túnel falhou.
+pub enum TunnelError {
+    /// O gateway recusou a autenticação do login, que precisa ser refeito. No Fortinet: a
+    /// configuração do túnel respondida com redirect, 401 ou 403. No Check Point: `disconnect` em
+    /// resposta ao `client_hello`.
+    Refused(String),
+    /// Qualquer outra falha: rede, TLS, prazo, PPP ou resposta inesperada.
     Failed(String),
 }
 
@@ -56,12 +69,14 @@ pub struct Tuning {
 /// Um protocolo de VPN, conduzido pela sessão numa ordem fixa: `login`, `open_tunnel` e,
 /// no fim pedido pelo usuário, `logout`. A sessão cancela qualquer passo soltando o future.
 pub trait Engine: Send + Sync {
-    /// Autentica no gateway e guarda a sessão dele. `waiting` anuncia cada espera pelo usuário.
+    /// Autentica no gateway e guarda a sessão dele, no lugar da de um login anterior. `waiting`
+    /// anuncia cada espera pelo usuário.
     fn login(&mut self, credentials: &Credentials, waiting: &(dyn Fn(Waiting) + Sync)) -> impl Future<Output = Result<(), LoginError>> + Send;
 
     /// Abre o túnel da sessão do login. `login_started` é o início do login, de onde conta o
-    /// prazo de autenticação que vira o `expires_at`.
-    fn open_tunnel(&self, login_started: DateTime<Utc>) -> impl Future<Output = Result<(TunnelConfig, Packets, Tunnel), String>> + Send;
+    /// prazo de autenticação que vira o `expires_at`. Pode ser chamado de novo depois da queda do
+    /// túnel, com a mesma autenticação ou com a de um novo `login`.
+    fn open_tunnel(&self, login_started: DateTime<Utc>) -> impl Future<Output = Result<(TunnelConfig, Packets, Tunnel), TunnelError>> + Send;
 
     /// Encerra a sessão no gateway; o prazo é da sessão.
     fn logout(&self) -> impl Future<Output = Result<(), String>> + Send;

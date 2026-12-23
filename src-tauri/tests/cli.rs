@@ -3,13 +3,11 @@
 //! e o socket do Helper pelos de um diretório temporário, diante de um Helper falso. Confere
 //! stdout, stderr, código de saída e os requests que chegaram ao socket.
 
-mod fake_helper;
-
 use std::path::PathBuf;
 use std::process::{Command, Output};
 
-use fake_helper::{event, hang_up, refusal, response, state, unauthorized, FakeHelper};
 use serde_json::{json, Value};
+use vpnconnect_fake_helper::{change_to, current_state, event, hang_up, refusal, response, state, unauthorized, FakeHelper};
 
 const BIN: &str = env!("CARGO_BIN_EXE_vpnconnect");
 
@@ -1243,6 +1241,107 @@ fn profile_rm_deletes_the_profile_and_its_password_only() {
 }
 
 #[test]
+fn profile_rm_keeps_the_profile_when_the_keychain_refuses() {
+    let home = home_with_corp(&[]);
+    // Um diretório no lugar do item: apagar a senha falha.
+    let item = home.0.join("keychain/vpn-p1");
+    std::fs::remove_file(&item).unwrap();
+    std::fs::create_dir(&item).unwrap();
+
+    let out = home.run(&["profile", "rm", "Corp", "--json"]);
+
+    assert_refused(&out, 255, "CLI_ERROR");
+    assert!(json_err(&out)["error"]["message"].as_str().unwrap().contains("Keychain"));
+    assert_eq!(home.stored_profiles()[0]["id"], "p1");
+}
+
+#[test]
+fn profile_rm_keeps_the_password_when_the_profiles_cannot_be_written() {
+    use std::os::unix::fs::PermissionsExt;
+    // O diretório ou o próprio arquivo, que o Finder também bloqueia.
+    for (locked, mode, restored) in [("", 0o500, 0o700), ("profiles.json", 0o400, 0o600)] {
+        let home = home_with_corp(&[]);
+        let chmod = |m| std::fs::set_permissions(home.0.join(locked), std::fs::Permissions::from_mode(m)).unwrap();
+        chmod(mode);
+
+        let out = home.run(&["profile", "rm", "Corp", "--json"]);
+
+        chmod(restored);
+        assert_refused(&out, 255, "CLI_ERROR");
+        assert_eq!(home.stored_profiles()[0]["id"], "p1", "{locked}");
+        assert_eq!(home.stored_password("p1").as_deref(), Some("s3cret"), "{locked}");
+    }
+}
+
+#[test]
+fn profile_rm_keeps_the_profile_whose_session_starts_meanwhile() {
+    let home = home_with_corp(&[]);
+    // A Sessão começa logo depois da primeira pergunta.
+    let _helper = FakeHelper::start(&home.socket(), json!({"state": "disconnected"}), |_| vec![current_state(), change_to(connected())]);
+
+    let out = home.run(&["profile", "rm", "Corp", "--json"]);
+
+    assert_refused(&out, 255, "CLI_ERROR");
+    assert!(json_err(&out)["error"]["message"].as_str().unwrap().contains("password was already removed"));
+    assert_eq!(home.stored_profiles()[0]["id"], "p1");
+}
+
+#[test]
+fn profile_rm_refuses_the_profile_of_the_session() {
+    let pending = ["connecting", "waiting-saml", "waiting-push", "waiting-otp", "disconnecting"];
+    let states = pending.map(|s| json!({"state": s, "profile_id": "p1"}));
+    let resuming = json!({"state": "connecting", "profile_id": "p1", "resuming": true});
+    for current in [connected(), resuming].into_iter().chain(states) {
+        let home = home_with_corp(&[]);
+        let _helper = FakeHelper::with_state(&home.socket(), current.clone());
+
+        let out = home.run(&["profile", "rm", "Corp", "--json"]);
+
+        assert_refused(&out, 1, "SESSION_ACTIVE");
+        assert!(json_err(&out)["error"]["message"].as_str().unwrap().contains("vpnconnect disconnect"), "{current}");
+        assert_eq!(home.stored_profiles()[0]["id"], "p1", "{current}");
+        assert_eq!(home.stored_password("p1").as_deref(), Some("s3cret"), "{current}");
+    }
+}
+
+#[test]
+fn profile_rm_deletes_another_profile_while_a_session_is_up() {
+    let home = home_with_corp(&[profile("p2", "Other")]);
+    home.password("p2", "other");
+    let _helper = FakeHelper::with_state(&home.socket(), connected());
+
+    let out = home.run(&["profile", "rm", "Other", "--json"]);
+
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert_eq!(home.stored_profiles().as_array().unwrap().len(), 1);
+    assert_eq!(home.stored_password("p2"), None);
+}
+
+#[test]
+fn profile_rm_proceeds_without_a_session_or_an_answer_from_the_helper() {
+    let scripts: [fn(&Home) -> FakeHelper; 2] = [
+        |home| FakeHelper::with_state(&home.socket(), json!({"state": "disconnected"})),
+        |home| FakeHelper::start(&home.socket(), connected(), |_| vec![unauthorized()]),
+    ];
+    for helper in scripts {
+        let home = home_with_corp(&[]);
+        let _helper = helper(&home);
+
+        let out = home.run(&["profile", "rm", "Corp", "--json"]);
+
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+        assert_eq!(home.stored_profiles(), json!([]));
+    }
+}
+
+#[test]
+fn profile_rm_help_explains_the_refusal() {
+    let out = Home::new().run(&["profile", "rm", "--help"]);
+    let help = text(&out.stdout);
+    assert!(help.contains("SESSION_ACTIVE") && help.contains("vpnconnect disconnect"), "{help}");
+}
+
+#[test]
 fn set_password_reads_stdin_and_strips_one_trailing_newline() {
     let home = Home::new();
     home.profiles(json!([profile("p1", "Corp")]));
@@ -1291,7 +1390,11 @@ fn trust_and_untrust_are_idempotent_and_normalize_the_digest() {
     let home = home_with_corp(&[]);
     let colons = DIGEST.to_uppercase().as_bytes().chunks(2).map(|c| std::str::from_utf8(c).unwrap()).collect::<Vec<_>>().join(":");
 
-    for digest in [DIGEST.to_uppercase(), colons, DIGEST.to_string()] {
+    // Como a sheet de certificado o mostra, em quatro linhas, e colado com o fim de linha do Windows.
+    let wrapped = colons.as_bytes().chunks(24).map(|c| std::str::from_utf8(c).unwrap()).collect::<Vec<_>>().join("\n");
+    let pasted = format!("\u{feff} {DIGEST}\r\n");
+
+    for digest in [DIGEST.to_uppercase(), colons, DIGEST.to_string(), wrapped, pasted] {
         let out = home.run(&["profile", "trust", "Corp", &digest, "--json"]);
         assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
         assert_eq!(json_out(&out)["trusted_certs"], json!([DIGEST]));
@@ -1328,10 +1431,73 @@ fn settings_show_defaults_and_set_dns_fallback_keeps_the_other_fields() {
     let out = home.run(&["settings", "set", "dns-fallback", "off", "--json"]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     assert_eq!(json_out(&out)["dns_fallback"], false);
-    assert_eq!(home.stored_settings(), json!({"helper_install_declined": true, "dns_fallback": false}));
+    assert_eq!(home.stored_settings(), json!({"helper_install_declined": true, "dns_fallback": false, "auto_reconnect": true}));
 
     home.run(&["settings", "set", "dns-fallback", "on"]);
     assert_eq!(home.stored_settings()["dns_fallback"], true);
+}
+
+#[test]
+fn settings_set_auto_reconnect_changes_only_that_setting() {
+    let home = Home::new();
+    assert_eq!(json_out(&home.run(&["settings", "show", "--json"]))["auto_reconnect"], true);
+    assert!(text(&home.run(&["settings", "show"]).stdout).contains("auto-reconnect: on"));
+
+    home.settings(json!({"helper_install_declined": true, "dns_fallback": false, "auto_reconnect": true}));
+    let out = home.run(&["settings", "set", "auto-reconnect", "off", "--json"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert_eq!(json_out(&out)["auto_reconnect"], false);
+    assert_eq!(home.stored_settings(), json!({"helper_install_declined": true, "dns_fallback": false, "auto_reconnect": false}));
+    assert!(text(&home.run(&["settings", "show"]).stdout).contains("auto-reconnect: off"));
+
+    home.run(&["settings", "set", "auto-reconnect", "on"]);
+    assert_eq!(home.stored_settings()["auto_reconnect"], true);
+}
+
+#[test]
+fn connect_sends_auto_reconnect_from_the_settings() {
+    // Sem a chave no arquivo vale o padrão (ligado); depois, o valor guardado.
+    for (settings, expected) in [(json!({}), true), (json!({"auto_reconnect": false}), false), (json!({"auto_reconnect": true}), true)] {
+        let home = home_with_corp(&[]);
+        home.settings(settings);
+        let helper = FakeHelper::idle(&home.socket(), vec![connected_event()]);
+
+        assert_eq!(home.run(&["connect", "Corp"]).status.code(), Some(0));
+
+        assert_eq!(connect_request(&helper)["auto_reconnect"], expected);
+    }
+}
+
+#[test]
+fn status_shows_that_the_session_is_reconnecting() {
+    let home = Home::new();
+    home.profiles(json!([profile("p1", "Corp")]));
+    let state = json!({"state": "connecting", "profile_id": "p1", "resuming": true});
+    let _helper = FakeHelper::with_state(&home.socket(), state.clone());
+
+    let mut expected = state;
+    expected["profile"] = json!({"id": "p1", "name": "Corp"});
+    assert_eq!(json_out(&home.run(&["status", "--json"])), expected);
+    assert!(text(&home.run(&["status"]).stdout).contains("Reconnecting:"));
+}
+
+#[test]
+fn status_of_a_first_connection_does_not_say_reconnecting() {
+    let home = Home::new();
+    let _helper = FakeHelper::with_state(&home.socket(), json!({"state": "connecting", "profile_id": "p1"}));
+    assert!(!text(&home.run(&["status"]).stdout).contains("Reconnecting"));
+    assert!(json_out(&home.run(&["status", "--json"])).get("resuming").is_none());
+}
+
+#[test]
+fn watch_passes_resuming_through_on_the_reconnection_state() {
+    let home = Home::new();
+    let _helper = FakeHelper::with_state(&home.socket(), json!({"state": "connecting", "profile_id": "p1", "resuming": true}));
+
+    let watch = Watch::spawn(&home, &["watch"]);
+
+    let state = watch.next();
+    assert_eq!((state["state"].as_str(), state["resuming"].as_bool()), (Some("connecting"), Some(true)), "{state}");
 }
 
 #[test]
@@ -1550,12 +1716,56 @@ fn helper_status_without_a_helper_reports_it_not_running_and_exits_0() {
     assert_eq!(helper_field(&text(&text_out.stdout), "running:"), "false");
 }
 
-#[test]
-fn helper_install_and_uninstall_are_refused_in_test_mode_without_running_osascript() {
-    let home = Home::new();
+/// Roda `helper install` ou `uninstall` com um `osascript` falso no PATH, que nem um erro no código deixa
+/// para trás: devolve a saída, o `code` e a mensagem, e confere que ele não foi chamado.
+fn change_helper(home: &Home, cmd: &str) -> (Option<i32>, String, String) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (osascript, called) = (home.0.join("osascript"), home.0.join("osascript-called"));
+    std::fs::write(&osascript, format!("#!/bin/sh\ntouch '{}'\nexit 1\n", called.display())).unwrap();
+    std::fs::set_permissions(&osascript, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:/usr/bin:/bin", home.0.display());
+    let out = home.command(&["helper", cmd, "--json"]).env("PATH", path).output().unwrap();
+    assert!(!called.exists(), "osascript ran");
+    let error = json_err(&out)["error"].clone();
+    (out.status.code(), error["code"].as_str().unwrap().to_string(), error["message"].as_str().unwrap().to_string())
+}
+
+/// Sem Sessão, os dois comandos chegam à trava do modo de teste.
+fn assert_stopped_only_by_test_mode(home: &Home) {
     for cmd in ["install", "uninstall"] {
-        let out = home.run(&["helper", cmd, "--json"]);
-        assert_eq!(out.status.code(), Some(255), "{cmd}: {}", text(&out.stderr));
-        assert_eq!(json_err(&out)["error"]["code"], "CLI_ERROR", "{cmd}");
+        let (exit, code, message) = change_helper(home, cmd);
+        assert_eq!((exit, code.as_str()), (Some(1), "HELPER_INSTALL_FAILED"), "{cmd}: {message}");
+        assert!(message.contains("test mode"), "{message}");
     }
+}
+
+// No release o test home é ignorado, e o instalador seria o de verdade.
+#[cfg(debug_assertions)]
+#[test]
+fn helper_install_and_uninstall_go_on_when_the_helper_does_not_answer() {
+    assert_stopped_only_by_test_mode(&Home::new());
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn helper_install_and_uninstall_keep_a_session_until_it_is_disconnected() {
+    let home = Home::new();
+    // Um Helper de outra versão com uma Sessão: a pessoa precisa desconectar para atualizar.
+    let _helper = FakeHelper::start(&home.socket(), connected(), |req| match req["cmd"].as_str() {
+        Some("status") => vec![current_state()],
+        Some("version") => vec![response(json!({"version": "0.0.1"}))],
+        Some("disconnect") => vec![change_to(json!({"state": "disconnected"})), response(json!({}))],
+        _ => vec![response(json!({}))],
+    });
+
+    for cmd in ["install", "uninstall"] {
+        let (exit, code, message) = change_helper(&home, cmd);
+        assert_eq!((exit, code.as_str()), (Some(1), "SESSION_ACTIVE"), "{cmd}: {message}");
+        assert!(message.contains("vpnconnect disconnect"), "{message}");
+    }
+
+    let out = home.run(&["disconnect"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert_stopped_only_by_test_mode(&home);
 }
