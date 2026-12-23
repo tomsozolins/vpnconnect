@@ -12,6 +12,10 @@ _Avoid_: Connection, account, server
 O daemon privilegiado que roda como root. É o dono da sessão: hospeda o Engine, cria o túnel, aplica rotas e DNS e desfaz tudo quando a sessão termina. A GUI e a CLI `vpnconnect` são clientes iguais do socket dele.
 _Avoid_: Daemon, service, agent
 
+**Sessão**:
+A conexão viva de um Profile com o seu gateway, do login até o Disconnect, ou até uma expiração ou queda do túnel que a Reconexão automática não recupera. Existe no máximo uma por vez, e o Helper é o dono dela. Na GUI e na CLI, _session_.
+_Avoid_: Conexão, connection, túnel (o túnel é só a parte de rede da sessão)
+
 **Engine**:
 A implementação de um protocolo de VPN dentro do Helper: faz o login e o túnel e entrega a configuração à camada de rede. Existem dois: o Fortinet SSL VPN e o Check Point (túnel SSL, com o login pelo IdP ou por senha). O Profile escolhe o seu na criação (`engine`).
 _Avoid_: Motor externo, backend, driver
@@ -31,6 +35,10 @@ _Avoid_: Túnel completo, all traffic mode
 **Redes pela VPN**:
 Opção do Profile com as redes, em CIDR IPv4, que passam pelo túnel. Preenchida, substitui as rotas do gateway, inclusive a default e o full tunnel; vazia, valem as rotas do gateway. No código, `tunnel_routes`; na CLI, `--route`.
 _Avoid_: Split routes, rotas customizadas
+
+**Reconexão automática**:
+Quando o túnel de uma Sessão cai ou a autenticação dela expira no gateway, o Helper traz a Sessão de volta sem pedir nada ao usuário: reabre o túnel com a autenticação que o gateway ainda aceita ou, num Profile com senha, refaz o login em silêncio. Se o gateway exige navegador, código ou aprovação, a Sessão termina com o motivo e o usuário decide se conecta de novo. É uma configuração do app, ligada por padrão. No código, `auto_reconnect`.
+_Avoid_: Relogin, retry, reconectar (sozinho: é o Connect manual do usuário)
 
 **OTP**:
 Código de uso único que o usuário digita para concluir o segundo fator de um Profile com senha. No Fortinet vai no `connect` (`--otp`); no Check Point o gateway o pede no meio do login (estado `waiting-otp`) e o usuário o manda com o comando `otp` (na CLI, `vpnconnect otp`).

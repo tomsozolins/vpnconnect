@@ -28,7 +28,7 @@
 
           cargoRoot = "src-tauri";
           buildAndTestSubdir = "src-tauri";
-          cargoHash = "sha256-qunV6LBSTjPGZqhdc8XJQpvWkKdcLKouolyNAfoiSso=";
+          cargoHash = "sha256-eW7XRqZ6z0Ma3RseUklyRW1tyjmnERbJR6Nhf6ygt1M=";
 
           npmDeps = pkgs.fetchNpmDeps {
             name = "vpnconnect-npm-deps";

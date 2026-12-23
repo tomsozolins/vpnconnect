@@ -2,12 +2,68 @@
 
 Cliente macOS para VPNs FortiGate SSL-VPN e Check Point (túnel SSL, com o login pelo IdP no navegador ou por senha). A GUI (Tauri 2, React) e a CLI `vpnconnect` são clientes iguais do Helper, o daemon root que hospeda os dois Engines próprios, Fortinet e Check Point. O Profile escolhe o Engine na criação e ele não muda depois. A CLI é um modo do mesmo executável: com argumentos roda a CLI, sem argumentos abre a GUI.
 
+## GUI em migração para SwiftUI
+
+A GUI vai deixar o Tauri e virar uma casca SwiftUI nativa ([ADR 0006](docs/adr/0006-native-swiftui-shell.md)). Enquanto a casca não substitui a GUI publicada:
+
+- `src/` (React) e a camada Tauri recebem só correções. Tela nova ou redesenho nasce na casca SwiftUI.
+- Regra nova vai para o crate `vpnconnect-core` (`src-tauri/core`), sem dependência do Tauri, para servir à CLI, à GUI atual e à casca.
+
+## Portabilidade
+
+Hoje só o macOS é entregue e testado, mas o cliente será portado para Windows e Linux. O código novo mantém esse caminho aberto:
+
+- **O comum não conhece o sistema.** Engines, protocolo do Helper, Profiles, estado da GUI, validação e textos usam só Rust portável. Caminho, comando ou API de um sistema fica atrás de uma interface.
+- **O que é do sistema fica num módulo próprio**, no molde da trait `Os` (`src-tauri/helper/src/net.rs`), com a implementação do macOS em `net/system.rs` e a falsa nos testes.
+- **Cada sistema terá a sua casca nativa** sobre o mesmo Rust. O contrato da ponte (snapshot e ações) fala do domínio; tipo ou conceito de SwiftUI e AppKit fica na casca.
+- **O suporte a outro sistema entra com o port**, junto de quem o compile e teste. Até lá, basta a separação: nada de `cfg` ou implementação vazia para Windows e Linux.
+
+## Padrão da casca SwiftUI
+
+- **A casca não decide.** Ela desenha o snapshot que vem do Rust e devolve ações. Estado, validação e textos ficam no Rust, com teste lá.
+- **Compila só com as Command Line Tools, para macOS 13.** O estado da casca fica em `ObservableObject` com `@Published`, lido por `@StateObject` ou `@ObservedObject`. `@State` e `@Observable` são macros que essa combinação não compila.
+- **Controle do sistema primeiro.** Use o componente do SwiftUI; onde ele falhar, desça ao AppKit. Desenho próprio só para o que o sistema não tem, como o gráfico de banda.
+- **Cor e material do sistema.** Use as cores semânticas, para valer no claro, no escuro e no contraste alto. Cor nunca é o único sinal de um estado: acompanhe com texto ou símbolo.
+- **Teclado e VoiceOver alcançam tudo.** Botão só com ícone leva rótulo de acessibilidade.
+- **Movimento curto e com propósito**, respeitando a opção Reduzir Movimento do sistema.
+- **Teste a tela com dados extremos**: nome longo, nenhum Profile, muitos Profiles, erro comprido do gateway.
+
+## Skills de agente
+
+As skills são opcionais e ficam fora do git; o `skills-lock.json` versionado registra a origem, o commit e o hash de cada uma. Para instalá-las, rode `npx skills install` na raiz (acrescente `-a <agente>` para escolher o agente). Para incluir ou atualizar uma, use `npx skills add` ou `npx skills update` e faça commit só do lock.
+
+| Situação | Skill |
+|---|---|
+| Escrever ou revisar SwiftUI | `swiftui-pro`, com `write-swift` |
+| Janela, menu, tray, atalhos, Ajustes | `macos-design-guidelines` |
+| Polimento de uma tela | `emil-design-eng` |
+| Criar movimento; com gesto, mola ou material, também `apple-design` | `animate` |
+| Revisar um diff com movimento | `review-animations` |
+| Tela pronta, antes do PR | `break-ui` |
+
+Onde uma skill divergir deste arquivo ou de um ADR, vale o projeto. Várias trazem exemplos em CSS ou para versões mais novas do macOS: aproveite o princípio e escreva em SwiftUI para o macOS 13.
+
 ## Testes e build
 
 - Toolchain: rustup. Rode com `PATH=$HOME/.cargo/bin:$PATH`; o cargo do Homebrew quebra o `tauri-build`.
-- Testes: `cd src-tauri && cargo test --workspace`. Os e2e da CLI rodam o executável de debug com `VPNCONNECT_TEST_HOME` (só vale em debug) diante de um Helper falso.
+- Testes: `cd src-tauri && cargo test --workspace`. Os e2e da CLI rodam o executável de debug com `VPNCONNECT_TEST_HOME` (só vale em debug), e os da fachada chamam a API que a casca consome; os dois diante do Helper falso de `src-tauri/fake-helper`.
 - Build do front: `npm run build` na raiz. O `prebuild` compila o Helper.
+- Casca SwiftUI: `macos/build.sh debug` (ou `release`) gera os bindings e monta `macos/.build/app/debug/VPN Connect.app`. Para abri-la com Profiles fictícios, crie-os com a CLI do próprio bundle e rode `Contents/MacOS/vpnconnect` com `VPNCONNECT_TEST_HOME` num diretório temporário; sem a variável, ela abre os seus Profiles.
 - Num build limpo, rode `cd src-tauri && cargo build --release -p vpnconnect-helper` antes do `cargo test` ou do `cargo build`: o `tauri.conf.json` empacota `target/release/vpnconnect-helper` e o `tauri-build` falha sem ele.
+
+## Idioma
+
+- **Inglês:** identificadores, nomes de arquivo e de branch, textos da GUI e da CLI, logs, mensagens de erro e o `README.md`.
+- **PT-BR:** comentários, `docs/`, `GLOSSARY.md`, commits, issues e PRs. Os termos do glossário ficam como estão lá.
+
+## Contribuição
+
+- Trabalhe numa branch e abra um PR para a `main`. O CI compila o front e a casca e roda `cargo test --workspace`; tudo precisa passar.
+- Um PR trata de um assunto só. Comportamento novo ou corrigido leva teste.
+- Commit: prefixo Conventional Commits e título em PT-BR no presente, com até 72 caracteres (`feat: Adiciona login por senha com OTP no Check Point`). No corpo, um item `-` por mudança.
+- Decisão que muda a arquitetura entra como ADR em `docs/adr/`, no mesmo PR.
+- O `cargo fmt` ainda não é aplicado ao repositório: siga o estilo do arquivo e formate só o que você mudou.
+- Endereço de gateway, usuário, senha, cookie de sessão e log de uma VPN real ficam fora do código, dos testes, das issues e dos PRs. Use os gateways falsos da suíte.
 
 ## Onde ler
 
@@ -20,9 +76,9 @@ Cliente macOS para VPNs FortiGate SSL-VPN e Check Point (túnel SSL, com o login
 
 Uma feature da GUI só está pronta quando a CLI a cobre. Toda feature que mexe em Profiles, sessão, settings ou Helper entrega, no mesmo PR:
 
-1. o comando em `src-tauri/src/cli/`, com a flag `--json` e o help em `args.rs` explicando como as flags se combinam;
-2. o código de saída e o `code` de cada erro novo na tabela de `src-tauri/src/cli/output.rs`;
+1. o comando em `src-tauri/core/src/cli/`, com a flag `--json` e o help em `args.rs` explicando como as flags se combinam;
+2. o código de saída e o `code` de cada erro novo na tabela de `src-tauri/core/src/cli/output.rs`;
 3. o teste e2e em `src-tauri/tests/cli.rs`;
-4. a skill atualizada em `src-tauri/src/cli/skill/SKILL.md`: o comando, o que é decisão humana e os códigos de erro novos.
+4. a skill atualizada em `src-tauri/core/src/cli/skill/SKILL.md`: o comando, o que é decisão humana e os códigos de erro novos.
 
 Fica de fora da CLI só o que existe por ser janela: tray, notificações nativas e preferências visuais. `src-tauri/tests/skill.rs` falha se a skill citar comando ou flag que não existe, ou esquecer um código da tabela de saída.

@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 const BIN: &str = env!("CARGO_BIN_EXE_vpnconnect");
-const SKILL: &str = include_str!("../src/cli/skill/SKILL.md");
-const OUTPUT_RS: &str = include_str!("../src/cli/output.rs");
+const SKILL: &str = include_str!("../core/src/cli/skill/SKILL.md");
+const OUTPUT_RS: &str = include_str!("../core/src/cli/output.rs");
 
 /// Um HOME temporário, apagado no fim.
 struct Home(PathBuf);
@@ -181,7 +181,7 @@ fn every_command_of_the_cli_is_in_the_skill() {
     for command in [
         "status", "connect", "disconnect", "watch", "profile ls", "profile show", "profile add", "profile edit", "profile rm",
         "profile set-password", "profile clear-password", "profile trust", "profile untrust", "settings show",
-        "settings set dns-fallback", "helper status", "helper install", "helper uninstall", "skill install",
+        "settings set dns-fallback", "settings set auto-reconnect", "helper status", "helper install", "helper uninstall", "skill install",
     ] {
         assert!(SKILL.contains(&format!("vpnconnect {command}")), "`vpnconnect {command}` is not in the skill");
     }

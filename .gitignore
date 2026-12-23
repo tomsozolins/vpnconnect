@@ -16,3 +16,9 @@ docs/specs/
 # Nix build artifacts
 /result
 /result-*
+# Skills de agente: instaladas por máquina a partir do skills-lock.json (versionado)
+.agents/
+
+# Casca SwiftUI: o build e os bindings que macos/build.sh gera
+macos/.build/
+macos/Bindings/
