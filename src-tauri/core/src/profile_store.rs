@@ -15,7 +15,6 @@ impl ProfileStore {
         })
     }
 
-    #[cfg(test)]
     pub fn with_path(path: PathBuf) -> Self {
         Self {
             profiles_path: path,
