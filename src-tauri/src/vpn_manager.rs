@@ -13,11 +13,18 @@ pub struct VpnManager {
 
 impl VpnManager {
     pub fn new() -> Result<Self, String> {
-        Ok(Self {
-            state: ConnectionState::Disconnected,
-            profile_store: ProfileStore::new()?,
-            selected_profile_id: None,
-        })
+        Ok(Self::with_store(ProfileStore::new()?))
+    }
+
+    fn with_store(profile_store: ProfileStore) -> Self {
+        Self { state: ConnectionState::Disconnected, profile_store, selected_profile_id: None }
+    }
+
+    /// Não toca no diretório de config real.
+    #[cfg(test)]
+    pub fn for_test() -> Self {
+        let dir = std::env::temp_dir().join(format!("vpnconnect-test-{}", uuid::Uuid::new_v4()));
+        Self::with_store(ProfileStore::with_path(dir.join("profiles.json")))
     }
 
     pub fn get_state(&self) -> &ConnectionState {
@@ -173,7 +180,7 @@ mod tests {
     #[test]
     fn selection_is_cleared_only_when_its_profile_is_gone() {
         let profile = |id: &str| VpnProfile { id: id.to_string(), ..VpnProfile::default() };
-        let mut mgr = VpnManager::new().unwrap();
+        let mut mgr = VpnManager::for_test();
         mgr.set_selected_profile("p1");
         mgr.clear_selection_if_missing(&[profile("p1"), profile("p2")]);
         assert_eq!(mgr.selected_profile_id(), Some("p1"));

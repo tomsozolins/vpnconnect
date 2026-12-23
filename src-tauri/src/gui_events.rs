@@ -141,7 +141,7 @@ mod tests {
 
     #[test]
     fn state_event_during_a_running_command_is_not_lost() {
-        let manager = Mutex::new(VpnManager::new().unwrap());
+        let manager = Mutex::new(VpnManager::for_test());
         let held = manager.lock().unwrap(); // connect/disconnect em andamento
         std::thread::scope(|s| {
             let event = s.spawn(|| {
