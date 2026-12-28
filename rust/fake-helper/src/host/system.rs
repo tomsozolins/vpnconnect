@@ -40,6 +40,15 @@ pub fn fake_admin_prompt(dir: &Path) -> PathBuf {
     ran
 }
 
+/// Põe em `dir` um falso navegador, que escreve nas duas saídas, grava os argumentos em `browser-args`, ao lado dele, um
+/// por linha, e só acaba 8 s depois, como uma janela aberta. Devolve o caminho dele.
+pub fn fake_browser(dir: &Path) -> PathBuf {
+    let browser = dir.join("browser");
+    fs::write(&browser, "#!/bin/sh\necho noise\necho noise >&2\nprintf '%s\\n' \"$@\" > \"${0%/*}/browser-args\"\nsleep 8\n").unwrap();
+    fs::set_permissions(&browser, Permissions::from_mode(0o755)).unwrap();
+    browser
+}
+
 /// O DNS do sistema como ele o mostra a uma pessoa.
 pub fn shown_dns() -> String {
     String::from_utf8_lossy(&Command::new("scutil").arg("--dns").output().unwrap().stdout).into_owned()
