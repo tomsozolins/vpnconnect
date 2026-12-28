@@ -20,7 +20,7 @@ serde_json = "1"
 uuid = { version = "1", features = ["v4"] }
 chrono = { version = "0.4", features = ["serde"] }
 log = "0.4"
-dirs = "6"
+dirs = "7"
 # Modo CLI do executável (`vpnconnect`).
 clap = { version = "4", features = ["derive"] }
 # A ponte com as cascas nativas. Versão exata: os bindings gerados conferem a da biblioteca.
