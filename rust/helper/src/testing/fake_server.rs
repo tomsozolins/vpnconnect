@@ -4,7 +4,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, KeyPair, KeyUsagePurpose, SanType};
+use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, Issuer, KeyPair, KeyUsagePurpose, SanType};
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio_rustls::rustls::crypto::ring;
@@ -49,11 +49,11 @@ impl TlsServer {
                 params.subject_alt_names = vec![SanType::DnsName("other.example".try_into().unwrap())];
             }
             let key_pair = KeyPair::generate().unwrap();
-            let cert = params.signed_by(&key_pair, &ca_cert, &ca_key).unwrap();
+            let cert = params.signed_by(&key_pair, &Issuer::from_params(&ca_params, &ca_key)).unwrap();
             (cert.der().clone(), key_pair, Some(ca_cert.der().clone()))
         } else {
             let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
-            (cert.cert.der().clone(), cert.key_pair, None)
+            (cert.cert.der().clone(), cert.signing_key, None)
         };
         let digest = Sha256::digest(der.as_ref()).iter().map(|b| format!("{:02x}", b)).collect();
         let key_pair = if options.mismatched_key { KeyPair::generate().unwrap() } else { key_pair };

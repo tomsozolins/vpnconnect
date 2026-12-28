@@ -43,3 +43,4 @@ Build by the exact commit, so that the store path is the same as the one home-ma
 |---|---|---|---|
 | https://github.com/tomsozolins/vpnconnect/pull/1 | Nix flake, `.envrc`, `.gitignore` entries, this file | - | never (fork setup) |
 | https://github.com/tomsozolins/vpnconnect/pull/1 | GitHub Actions workflows removed: the fork builds and tests only locally | - | never (fork setup) |
+| https://github.com/tomsozolins/vpnconnect/pull/9 | Newer Rust crates in `rust/Cargo.lock`, with new major versions of `dirs`, `rcgen` and `sha2`. `uniffi` and `windows-sys` stay at the upstream versions, because only a Windows build can check them | - | upstream has these or newer versions, or a sync conflicts: take the upstream manifests and lock, then update again |
