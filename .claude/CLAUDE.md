@@ -24,8 +24,8 @@ The fork has no GitHub Actions. Do the build and tests locally.
 On an upstream sync, delete again any workflow that upstream adds or changes.
 
 - Before you push a PR, in the direnv dev shell:
-  `cd src-tauri && cargo build --release -p vpnconnect-helper && cargo test --workspace`,
-  then `nix build` and `nix flake check`.
+  `cd rust && cargo test --locked --workspace`, then `nix build` and `nix flake check`.
+- `macos/build.sh` builds the app in the flake too. The flake patches only the signing and the DMG step.
 - After a PR merges to `main`, build VPN Connect with Nix and push it to the `tomsozolins` Cachix cache:
 
 ```sh
@@ -34,8 +34,7 @@ nix build github:tomsozolins/vpnconnect/<commit> --print-out-paths | cachix push
 
 Build by the exact commit, so that the store path is the same as the one home-manager evaluates.
 
-- When a change touches `package-lock.json`, update the `fetchNpmDeps` hash in `flake.nix`.
-- When a change touches `src-tauri/Cargo.lock`, update `cargoHash` in `flake.nix`.
+- When a change touches `rust/Cargo.lock`, update `cargoHash` in `flake.nix`.
 - To get a new hash, set it to `lib.fakeHash`, run `nix build`, and copy the `got:` value.
 
 ## Patches
@@ -44,5 +43,3 @@ Build by the exact commit, so that the store path is the same as the one home-ma
 |---|---|---|---|
 | https://github.com/tomsozolins/vpnconnect/pull/1 | Nix flake, `.envrc`, `.gitignore` entries, this file | - | never (fork setup) |
 | https://github.com/tomsozolins/vpnconnect/pull/1 | GitHub Actions workflows removed: the fork builds and tests only locally | - | never (fork setup) |
-| https://github.com/tomsozolins/vpnconnect/pull/2 | Tauri update (tauri 2.13.1, tauri-build 2.8.1, plugins, npm `@tauri-apps/*` 2.13) and the tray move to `icon_templated`; tauri-build 2.5.6 copies resources into `target/<profile>/build/` with the Cargo 1.100 build layout | - | upstream has these or newer Tauri versions: take the upstream `Cargo.toml`, `Cargo.lock`, `package.json`, `package-lock.json` and `tray.rs`, then update the hashes in `flake.nix` |
-| https://github.com/tomsozolins/vpnconnect/pull/7 | Unit tests of the Tauri crate use a temporary Profile store, so `cargo test --workspace` passes in the dev shell inside a sandbox; upstream opens the real config folder | - | the upstream tests in `vpn_manager.rs` and `gui_events.rs` no longer call `VpnManager::new()` |
