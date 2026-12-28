@@ -1,0 +1,16 @@
+[package]
+name = "vpnconnect-fake-helper"
+version.workspace = true
+description = "Scripted fake Helper shared by the test suites; never part of a build"
+edition = "2021"
+publish = false
+
+[dependencies]
+serde_json = "1"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "sync"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console", "Win32_System_Threading"] }

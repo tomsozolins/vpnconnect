@@ -1,6 +1,6 @@
 # VPN Connect
 
-Cliente macOS para VPNs FortiGate SSL-VPN e Check Point, com um Engine próprio para cada um rodando no Helper.
+Cliente para macOS e Windows de VPNs FortiGate SSL-VPN e Check Point, com um Engine próprio para cada um rodando no Helper.
 
 ## Language
 
@@ -9,8 +9,12 @@ A configuração salva de um gateway VPN: Engine, host, porta, método de autent
 _Avoid_: Connection, account, server
 
 **Helper**:
-O daemon privilegiado que roda como root. É o dono da sessão: hospeda o Engine, cria o túnel, aplica rotas e DNS e desfaz tudo quando a sessão termina. A GUI e a CLI `vpnconnect` são clientes iguais do socket dele.
+O processo privilegiado que o sistema mantém no ar: no macOS, um daemon que roda como root; no Windows, um serviço que roda como LocalSystem. É o dono da sessão: hospeda o Engine, cria o túnel, aplica rotas e DNS e desfaz tudo quando a sessão termina. A GUI e a CLI `vpnconnect` são clientes iguais do canal local dele.
 _Avoid_: Daemon, service, agent
+
+**Usuário presente**:
+Quem está usando a máquina agora: no macOS, o usuário do console; no Windows, o de um logon interativo ativo, no console ou por Área de Trabalho Remota. É quem o Helper atende, além do root ou do administrador.
+_Avoid_: Sessão do Windows, sessão de logon (Sessão é a conexão da VPN), usuário logado
 
 **Sessão**:
 A conexão viva de um Profile com o seu gateway, do login até o Disconnect, ou até uma expiração ou queda do túnel que a Reconexão automática não recupera. Existe no máximo uma por vez, e o Helper é o dono dela. Na GUI e na CLI, _session_.
@@ -29,7 +33,7 @@ Opção do Profile que aceita qualquer certificado do gateway, só do host daque
 _Avoid_: Ignorar certificado, insecure, skip verify
 
 **Full tunnel**:
-Sessão em que todo o tráfego IPv4 da máquina passa pela VPN, porque o gateway mandou (full tunnel ou rota default) ou porque as redes do Profile cobrem tudo. É questão de privacidade: a organização da VPN vê todo esse tráfego. O Helper marca `full_tunnel` no estado, e a GUI (painel, tray, notificação) e a CLI (`status`, `connect`) avisam. Em full tunnel o DNS da VPN resolve todos os nomes; os domínios de split DNS ficam só como domínios de busca.
+Sessão em que todo o tráfego IPv4 da máquina passa pela VPN, porque o gateway mandou (full tunnel ou rota default) ou porque as redes do Profile cobrem tudo. É questão de privacidade: a organização da VPN vê todo esse tráfego. O Helper marca `full_tunnel` no estado, e a GUI (painel, barra de menus ou área de notificação, notificação) e a CLI (`status`, `connect`) avisam. Em full tunnel o DNS da VPN resolve todos os nomes; os domínios de split DNS ficam só como domínios de busca.
 _Avoid_: Túnel completo, all traffic mode
 
 **Redes pela VPN**:
@@ -49,5 +53,5 @@ Segundo fator em que o gateway envia uma notificação ao celular do usuário, q
 _Avoid_: Push token, push OTP
 
 **CLI**:
-O modo de linha de comando do executável do app, o comando `vpnconnect`. Faz pelo terminal o que a GUI faz e é cliente do Helper, igual a ela.
+O comando `vpnconnect`, a linha de comando do cliente. Faz pelo terminal o que a GUI faz e é cliente do Helper, igual a ela.
 _Avoid_: Binário da CLI, app de terminal

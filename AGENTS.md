@@ -1,22 +1,23 @@
 # VPN Connect
 
-Cliente macOS para VPNs FortiGate SSL-VPN e Check Point (túnel SSL, com o login pelo IdP no navegador ou por senha). A GUI (Tauri 2, React) e a CLI `vpnconnect` são clientes iguais do Helper, o daemon root que hospeda os dois Engines próprios, Fortinet e Check Point. O Profile escolhe o Engine na criação e ele não muda depois. A CLI é um modo do mesmo executável: com argumentos roda a CLI, sem argumentos abre a GUI.
+Cliente para macOS e Windows de VPNs FortiGate SSL-VPN e Check Point (túnel SSL, com o login pelo IdP no navegador ou por senha). A GUI (uma casca nativa sobre o Rust: SwiftUI no macOS, WinUI 3 no Windows) e a CLI `vpnconnect` são clientes iguais do Helper, o processo privilegiado (daemon root no macOS, serviço no Windows) que hospeda os dois Engines próprios, Fortinet e Check Point. O Profile escolhe o Engine na criação e ele não muda depois. No macOS a CLI é um modo do mesmo executável: com argumentos roda a CLI, sem argumentos abre a GUI. No Windows ela é um executável próprio, `vpnconnect.exe`, ao lado do da janela.
 
-## GUI em migração para SwiftUI
+## Estrutura
 
-A GUI vai deixar o Tauri e virar uma casca SwiftUI nativa ([ADR 0006](docs/adr/0006-native-swiftui-shell.md)). Enquanto a casca não substitui a GUI publicada:
-
-- `src/` (React) e a camada Tauri recebem só correções. Tela nova ou redesenho nasce na casca SwiftUI.
-- Regra nova vai para o crate `vpnconnect-core` (`src-tauri/core`), sem dependência do Tauri, para servir à CLI, à GUI atual e à casca.
+- `macos/`: a casca SwiftUI ([ADR 0006](docs/adr/0006-native-swiftui-shell.md)), um pacote SwiftPM, e o `build.sh`, que monta o app. O ícone é o `AppIcon.icon`, em camadas; `Assets.car` e `AppIcon.icns` são ele compilado. Para compilá-lo de novo, veja "Testes e build".
+- `rust/`: o workspace. `core` tem o estado e os textos da GUI, a CLI e a ponte UniFFI; `helper`, o Helper com os dois Engines; `fake-helper`, o Helper falso dos testes.
+- `windows/`: o que é do Windows fora do Rust. `app/` é a casca WinUI 3 em C# ([ADR 0008](docs/adr/0008-windows-port-winui-shell.md)); `build.sh` a monta, com o que roda no contêiner em `container/`; `vm.sh` e `vm/` são a VM de validação.
+- Regra nova vai para o `rust/core`, para servir à CLI e à casca.
 
 ## Portabilidade
 
-Hoje só o macOS é entregue e testado, mas o cliente será portado para Windows e Linux. O código novo mantém esse caminho aberto:
+O macOS e o Windows ([ADR 0008](docs/adr/0008-windows-port-winui-shell.md)) saem na mesma release, o Windows a partir da primeira que levar os MSIs. Num PC com regras de DNS de política de grupo o split DNS não é aplicado: a Sessão sobe sem o DNS da VPN, com um aviso no log. O Linux vem depois. O código novo mantém esse caminho aberto:
 
 - **O comum não conhece o sistema.** Engines, protocolo do Helper, Profiles, estado da GUI, validação e textos usam só Rust portável. Caminho, comando ou API de um sistema fica atrás de uma interface.
-- **O que é do sistema fica num módulo próprio**, no molde da trait `Os` (`src-tauri/helper/src/net.rs`), com a implementação do macOS em `net/system.rs` e a falsa nos testes.
-- **Cada sistema terá a sua casca nativa** sobre o mesmo Rust. O contrato da ponte (snapshot e ações) fala do domínio; tipo ou conceito de SwiftUI e AppKit fica na casca.
-- **O suporte a outro sistema entra com o port**, junto de quem o compile e teste. Até lá, basta a separação: nada de `cfg` ou implementação vazia para Windows e Linux.
+- **O que é do sistema fica num módulo próprio**, no molde da trait `Os` (`rust/helper/src/net.rs`), com a implementação do macOS em `net/system.rs` e a falsa nos testes. O canal do Helper, o cofre de senhas, os diretórios, os sinais, a entrada do processo do Helper, o navegador, a skill, a saída da CLI no console, o DNS, a observação da rede, o instalador e as expressões da GUI e da CLI que citam o sistema (`wording`) seguem o mesmo par: a interface em `x.rs`, o macOS em `x/system.rs` e o Windows em `x/windows.rs`. Quem escolhe é uma linha só em `x.rs`, `#[cfg_attr(windows, path = "x/windows.rs")] mod system;`; o resto do código não leva `cfg` de sistema.
+- **Cada sistema tem a sua casca nativa** sobre o mesmo Rust. O contrato da ponte (snapshot e ações) fala do domínio; tipo ou conceito de SwiftUI e AppKit fica na casca.
+- **Mudou a interface, mudam os dois sistemas**, no mesmo PR: o CI roda os testes no macOS e no Windows. O que um sistema não faz falha com um erro claro, sem fingir que deu certo.
+- **O Linux entra com o port dele**, junto de quem o compile e teste. Até lá, basta a separação: nada de `cfg` ou implementação vazia para ele.
 
 ## Padrão da casca SwiftUI
 
@@ -28,6 +29,24 @@ Hoje só o macOS é entregue e testado, mas o cliente será portado para Windows
 - **Movimento curto e com propósito**, respeitando a opção Reduzir Movimento do sistema.
 - **Teste a tela com dados extremos**: nome longo, nenhum Profile, muitos Profiles, erro comprido do gateway.
 
+## Padrão da casca WinUI
+
+A casca não decide e controle do sistema vem primeiro, como na do macOS. O que é próprio dela:
+
+- **Sem arquivo `.xaml`.** O compilador de XAML só roda no Windows, e o app é montado em Linux. As telas são C#.
+- **Cor só por estilo.** Um pincel buscado em C# não acompanha a troca de tema. A cor entra num estilo do `Styles.cs`, com `{ThemeResource}`, que troca sozinho entre claro, escuro e contraste alto. O texto de lá é lido na execução, sem o compilador. Num pincel próprio, por tema, a cor também entra com `{ThemeResource}`: com `{StaticResource}`, ela fica na do tema em que o app abriu.
+- **`As<T>()` no lugar do cast** para o que uma API do WinRT devolve com um tipo mais geral (`Resources[…]`, `AppWindow.Presenter`): no Native AOT, o cast lança `InvalidCastException` e o `is` pode dar falso. Classe que herda de uma do WinUI é `partial`.
+- **Herde só dos controles básicos** (`Grid`, `Button`, `ListViewItem`, `MenuFlyoutItem`). Os que têm `TargetType="controls:…"` no `generic.xaml` do pacote (`InfoBar`, `NavigationView`, `Expander`) recusam o próprio estilo numa classe derivada, e o app cai quando o controle aparece: ponha o controle dentro da classe.
+- **Janela nova sai do `WindowFrame.cs`** (`DressUp`, `Place`, `KeepMinimumSize`). Não ligue o `AppWindow.TitleBar.PreferredTheme`: ele repinta os botões numa thread do pool e derruba o app numa troca do contraste alto. O `DressUp` os pinta na thread da interface.
+- **O snapshot chega pela fila da thread da interface** (`DispatcherQueue`), e só redesenha o que mudou, para a lista não perder o foco nem a rolagem. Uma exceção ali, ou no `OnLaunched`, derruba o app com `0xc000027b`, sem a mensagem; para lê-la, grave num arquivo, por um momento, o `Message` do `Application.UnhandledException`.
+- **Diálogo só pela vaga da janela** (`DialogSlot`): um segundo `ContentDialog` aberto na janela lança uma exceção. Ninguém mais chama `ShowAsync`.
+- **Leia o campo na hora de usar.** O `TextChanged` chega depois da tecla: guardar o texto por ele perde a última letra de quem digita e tecla Enter. O redesenho não escreve no que a pessoa edita.
+- **A janela principal nunca fecha, só se esconde**, e o app sai apenas pelo `Leave` do `MainWindow`, que tira o ícone da área de notificação. O que tem que acontecer quando a pessoa a vê de novo vai no `Open`, e não no construtor.
+- **Atalho novo entra no `Shortcuts.cs`**, na raiz da janela, e o botão ou item de menu o mostra com o `Describe`. Num controle, ele ainda dispararia com a página escondida. Nenhum age com um diálogo ou o menu de uma linha abertos.
+- **No contraste alto não há tarja atrás do texto** (`HighContrastAdjustment`, no `Program.cs`): toda cor tem de ser a do par do tema, com o texto na cor que o fundo daquele estado pede.
+- **Sem as animações do Windows, nada se move.** O `ContentDialog` e os menus já obedecem; o `Expander` e o `ProgressRing`, não, e a casca os para. Uma animação do modelo de um controle se corta com `SkipToFill`: mudá-la derruba o app.
+- **Recurso novo é arquivo ao lado do executável**, aberto por caminho. Sem o MakePri, que só roda no Windows, `ms-appx` não funciona.
+
 ## Skills de agente
 
 As skills são opcionais e ficam fora do git; o `skills-lock.json` versionado registra a origem, o commit e o hash de cada uma. Para instalá-las, rode `npx skills install` na raiz (acrescente `-a <agente>` para escolher o agente). Para incluir ou atualizar uma, use `npx skills add` ou `npx skills update` e faça commit só do lock.
@@ -35,21 +54,58 @@ As skills são opcionais e ficam fora do git; o `skills-lock.json` versionado re
 | Situação | Skill |
 |---|---|
 | Escrever ou revisar SwiftUI | `swiftui-pro`, com `write-swift` |
-| Janela, menu, tray, atalhos, Ajustes | `macos-design-guidelines` |
+| Janela, menu, barra de menus, atalhos, Ajustes | `macos-design-guidelines` |
 | Polimento de uma tela | `emil-design-eng` |
 | Criar movimento; com gesto, mola ou material, também `apple-design` | `animate` |
 | Revisar um diff com movimento | `review-animations` |
 | Tela pronta, antes do PR | `break-ui` |
+| Escrever a casca do Windows (WinUI 3) | `winui-design` |
+| Revisar a casca do Windows | `winui-code-review` |
 
-Onde uma skill divergir deste arquivo ou de um ADR, vale o projeto. Várias trazem exemplos em CSS ou para versões mais novas do macOS: aproveite o princípio e escreva em SwiftUI para o macOS 13.
+Onde uma skill divergir deste arquivo ou de um ADR, vale o projeto. Várias trazem exemplos em CSS ou para versões mais novas do macOS: aproveite o princípio e escreva em SwiftUI para o macOS 13. A casca do Windows é WinUI 3 sem XAML ([ADR 0008](docs/adr/0008-windows-port-winui-shell.md)): das skills `winui-*`, o que fala de `x:Bind`, de MVVM com XAML e da CLI `winapp` não se aplica.
 
 ## Testes e build
 
-- Toolchain: rustup. Rode com `PATH=$HOME/.cargo/bin:$PATH`; o cargo do Homebrew quebra o `tauri-build`.
-- Testes: `cd src-tauri && cargo test --workspace`. Os e2e da CLI rodam o executável de debug com `VPNCONNECT_TEST_HOME` (só vale em debug), e os da fachada chamam a API que a casca consome; os dois diante do Helper falso de `src-tauri/fake-helper`.
-- Build do front: `npm run build` na raiz. O `prebuild` compila o Helper.
-- Casca SwiftUI: `macos/build.sh debug` (ou `release`) gera os bindings e monta `macos/.build/app/debug/VPN Connect.app`. Para abri-la com Profiles fictícios, crie-os com a CLI do próprio bundle e rode `Contents/MacOS/vpnconnect` com `VPNCONNECT_TEST_HOME` num diretório temporário; sem a variável, ela abre os seus Profiles.
-- Num build limpo, rode `cd src-tauri && cargo build --release -p vpnconnect-helper` antes do `cargo test` ou do `cargo build`: o `tauri.conf.json` empacota `target/release/vpnconnect-helper` e o `tauri-build` falha sem ele.
+- Toolchain: o stable do rustup. Rode com `PATH=$HOME/.cargo/bin:$PATH`: um cargo de outra origem não tem os alvos do rustup.
+- Testes: `cd rust && cargo test --workspace`. Os e2e da CLI rodam `core/src/bin/vpnconnect.rs`, a mesma entrada da CLI do app, com `VPNCONNECT_TEST_HOME` (só vale em debug), e os da fachada chamam a API que a casca consome; os dois diante do Helper falso de `rust/fake-helper`. O que um teste pede ao sistema (Ctrl-C, tirar a escrita de uma pasta, o texto esperado em cada um) fica no `host` dele.
+- Testes no Windows: o mesmo comando, no CI (x64) e na VM (ARM64). O Helper falso escuta num named pipe com o nome tirado do diretório de teste. Do Mac, `cargo xwin build --workspace --all-targets --target x86_64-pc-windows-msvc` mostra se compila, com o LLVM do brew no `PATH`. Um executável com `install`, `setup` ou `update` no nome pede administrador no Windows: não dê esses nomes a arquivos de `tests/`.
+- Wintun: `windows/wintun.sh aarch64|x86_64 <pasta>` baixa a `wintun.dll` oficial, na versão e no SHA-256 fixados nele. O Helper do Windows só a carrega da pasta do próprio executável: para o do cargo e para os testes, ela fica em `rust/target/debug`.
+- Rede real no Windows: `cargo test -p vpnconnect-helper -- --ignored real_network`, como administrador e com a `wintun.dll` em `rust/target/debug`. Os testes criam o adaptador e mexem nas rotas e no DNS da máquina, um por vez, e desfazem tudo. Se a execução for morta no meio, apague as chaves `VPNConnect-*` de `HKLM\SYSTEM\CurrentControlSet\Services\Dnscache\Parameters\DnsPolicyConfig` e rode `sc.exe control Dnscache paramchange`: em full tunnel, elas deixam a máquina sem DNS. Rodam na VM, pelo `ssh`, e no CI.
+- App: `macos/build.sh debug` gera os bindings e monta `macos/.build/app/debug/VPN Connect.app`. O `release` monta também o DMG e o `.app.tar.gz`, com o mesmo script que a release usa. O segundo argumento é a arquitetura (`aarch64` ou `x86_64`).
+- App do Windows: `windows/build.sh debug` monta em contêiner Linux a pasta `windows/.build/app/debug/<arquitetura>`, com o `VPN Connect.exe` e tudo o que ele pede, a CLI, o Helper e a `wintun.dll`. O `release` monta também o MSI, ao lado da pasta, com o `wixl` do msitools. O segundo argumento é a arquitetura, como no do macOS; as duas saem do mesmo contêiner. Pede um docker com uns 6 GB de memória. O SDK do Windows, os crates e o NuGet ficam em `~/.cache/vpnconnect-windows`.
+- A versão do `uniffi-bindgen-cs`, no `windows/container/Dockerfile`, acompanha a do UniFFI no `rust/core/Cargo.toml`: as duas mudam juntas.
+- Para abrir o app com Profiles fictícios, crie-os com a CLI do bundle de debug e rode o `Contents/MacOS/vpnconnect` dele com `VPNCONNECT_TEST_HOME` num diretório temporário; sem a variável, ele abre os seus Profiles. No Windows, a mesma variável vale para o `VPN Connect.exe` de debug, aberto na VM.
+- O `macos/build.sh` assina o Helper antes de compilar o `core` e lhe passa o SHA-256 dele em `VPNCONNECT_HELPER_SHA256`; o instalador só aceita esse Helper ([ADR 0002](docs/adr/0002-own-engine-replaces-openfortivpn.md)). Um executável feito só pelo cargo não tem o hash e não instala o Helper.
+- A versão do app, do Helper e da CLI sai do `rust/Cargo.toml`. A tag da release é `v` mais ela, e o workflow recusa outra.
+- A release (`.github/workflows/release.yml`) leva os DMGs, os `.app.tar.gz` e os MSIs, e só sai com os builds dos dois sistemas prontos. Para ensaiá-la sem publicar nada: `gh workflow run release.yml --ref <branch> -f dry_run=true`, que deixa os arquivos como artefatos da execução.
+- Ícone: o `macos/AppIcon.icon` é um documento do Icon Composer. O fundo fica no `icon.json` e o escudo em `Assets/`, cada um na versão clara e na escura; o sistema troca entre elas e tira delas o ícone transparente e o tingido. Compilar o ícone é o único passo que pede o Xcode (26 ou mais novo). Por isso o resultado é versionado e o `build.sh` só o copia. Depois de mudar o ícone, compile-o a partir da raiz:
+
+  ```sh
+  out=$(mktemp -d)
+  DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcrun actool macos/AppIcon.icon \
+    --compile "$out" --app-icon AppIcon --platform macosx --target-device mac \
+    --minimum-deployment-target 13.0 --output-partial-info-plist "$out/partial.plist" \
+    --errors --warnings
+  cp "$out/Assets.car" "$out/AppIcon.icns" macos/
+  ```
+
+  Confira cada aparência antes do commit. O `ictool`, em `Contents/Executables` do Icon Composer que vem no Xcode, desenha uma por vez (`--rendition Default`, `Dark`, `ClearLight`, `ClearDark`, `TintedLight` ou `TintedDark`).
+
+  O ícone do Windows é o `windows/app/AppIcon.svg`, com o mesmo escudo; o `windows/build.sh` faz o `.ico` a cada build. Se o fundo mudar no `icon.json`, mude-o lá também. Os da área de notificação são os `windows/app/Tray*.svg`, em `currentColor`: o build faz de cada um a versão da barra clara e a da escura.
+
+## VM do Windows
+
+Teste que derruba a rede ou sobe uma VPN no Windows roda só dentro da VM `vpnconnect-windows`, nunca na máquina de desenvolvimento. Ela é um Windows 11 ARM64 sob QEMU, com rede NAT, o toolchain stable do Rust e o Build Tools da Microsoft.
+
+- Precisa de `qemu` 11 ou mais novo (brew), `jq`, `pass` e da chave `~/.ssh/id_ed25519`. `windows/vm.sh create` baixa a ISO da Microsoft, gera a senha em `vpnconnect/windows-vm` no `pass` e instala tudo sem cliques. Disco, ISOs e sockets ficam em `~/VMs/vpnconnect-windows`, fora do git.
+- `start` e `stop` ligam e desligam. `ssh '<comando>'` roda em PowerShell como administrador; `put` e `get` copiam arquivos e pastas.
+- Programa de janela só abre na sessão do usuário: `windows/vm.sh open <programa> [argumentos]`, seguido de `shot <arquivo.png>` para a captura. Na VM, o Mac responde em `10.0.2.2`.
+- Para os testes, copie a árvore sem `rust/target`, `macos/.build` e `windows/.build` e rode o `cargo` pelo `open`, com a saída num arquivo: `windows/vm.sh open cmd.exe '/c cd /d C:\Users\vpn\vpnconnect\rust && cargo test --workspace > C:\Users\vpn\test.log 2>&1'`. Pelo `ssh`, o teste do cofre de senhas falha, porque o logon por chave não tem acesso ao Credential Manager.
+- Queda e volta da rede: `windows/network-drop.sh`, com a VM ligada, sobe uma Sessão dentro dela contra um gateway falso no Mac e tira e devolve o endereço da placa. Uma tarefa do Windows religa a rede mesmo que o teste morra. Não use `Disable-NetAdapter` na VM: na vez em que foi usado, o Windows caiu com `BAD_POOL_HEADER` e o reinício travou no firmware. A causa não foi investigada.
+- `helper install` só registra o serviço a partir de `Program Files`: instale o MSI, ou copie o `vpnconnect.exe`, o `vpnconnect-helper.exe` e a `wintun.dll` para `C:\Program Files\VPN Connect` antes.
+- `windows/e2e.sh` percorre a CLI na VM, com o serviço real em Program Files e um usuário comum que ele cria e apaga; com `--shutdown`, também desliga e liga a VM com uma Sessão no ar.
+- `windows/vm/profiles.ps1 -Cli <vpnconnect.exe>` cria os Profiles fictícios das capturas da casca; fora da VM ele exige `VPNCONNECT_TEST_HOME`, e com o executável de debug os Profiles ficam fora dos seus.
+- Para refazer do zero, rode `stop`, apague o `.qcow2` e rode `create` de novo.
 
 ## Idioma
 
@@ -58,7 +114,7 @@ Onde uma skill divergir deste arquivo ou de um ADR, vale o projeto. Várias traz
 
 ## Contribuição
 
-- Trabalhe numa branch e abra um PR para a `main`. O CI compila o front e a casca e roda `cargo test --workspace`; tudo precisa passar.
+- Trabalhe numa branch e abra um PR para a `main`. O CI roda `cargo test --workspace` no macOS e no Windows e monta os dois apps; tudo precisa passar.
 - Um PR trata de um assunto só. Comportamento novo ou corrigido leva teste.
 - Commit: prefixo Conventional Commits e título em PT-BR no presente, com até 72 caracteres (`feat: Adiciona login por senha com OTP no Check Point`). No corpo, um item `-` por mudança.
 - Decisão que muda a arquitetura entra como ADR em `docs/adr/`, no mesmo PR.
@@ -76,9 +132,9 @@ Onde uma skill divergir deste arquivo ou de um ADR, vale o projeto. Várias traz
 
 Uma feature da GUI só está pronta quando a CLI a cobre. Toda feature que mexe em Profiles, sessão, settings ou Helper entrega, no mesmo PR:
 
-1. o comando em `src-tauri/core/src/cli/`, com a flag `--json` e o help em `args.rs` explicando como as flags se combinam;
-2. o código de saída e o `code` de cada erro novo na tabela de `src-tauri/core/src/cli/output.rs`;
-3. o teste e2e em `src-tauri/tests/cli.rs`;
-4. a skill atualizada em `src-tauri/core/src/cli/skill/SKILL.md`: o comando, o que é decisão humana e os códigos de erro novos.
+1. o comando em `rust/core/src/cli/`, com a flag `--json` e o help em `args.rs` explicando como as flags se combinam;
+2. o código de saída e o `code` de cada erro novo na tabela de `rust/core/src/cli/output.rs`;
+3. o teste e2e em `rust/core/tests/cli.rs`;
+4. a skill atualizada em `rust/core/src/cli/skill/SKILL.md`: o comando, o que é decisão humana e os códigos de erro novos.
 
-Fica de fora da CLI só o que existe por ser janela: tray, notificações nativas e preferências visuais. `src-tauri/tests/skill.rs` falha se a skill citar comando ou flag que não existe, ou esquecer um código da tabela de saída.
+Fica de fora da CLI só o que existe por ser janela: menu da barra de menus, notificações nativas e preferências visuais. `rust/core/tests/skill.rs` falha se a skill citar comando ou flag que não existe, ou esquecer um código da tabela de saída.
