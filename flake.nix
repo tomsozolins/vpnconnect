@@ -27,7 +27,7 @@
           src = self;
 
           cargoRoot = "rust";
-          cargoHash = "sha256-91hIAIbz3ODh/4HAx3XmdJx4O4lnkbtZ6Aj55oJAApU=";
+          cargoHash = "sha256-5lSI+8S7WAT1FD3JMdRWV9YMAPx/S6SaMkNmni69uYI=";
 
           nativeBuildInputs = [
             pkgs.swift
