@@ -24,7 +24,8 @@ dirs = "7"
 # Modo CLI do executável (`vpnconnect`).
 clap = { version = "4", features = ["derive"] }
 # A ponte com as cascas nativas. Versão exata: os bindings gerados conferem a da biblioteca.
-uniffi = { version = "=0.31.0", default-features = false }
+# Sem `macro-scaffolding`, os bindings saem quase vazios e sem erro.
+uniffi = { version = "=0.33.0", default-features = false, features = ["macro-scaffolding"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 security-framework = "3"
@@ -32,7 +33,7 @@ libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
 windows-service = "0.8"
-windows-sys = { version = "0.61", features = [
+windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_NetworkManagement_IpHelper",
     "Win32_NetworkManagement_Ndis",
